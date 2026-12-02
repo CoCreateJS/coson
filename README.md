@@ -197,7 +197,7 @@ For example, a message with two binary values is returned in this shape:
 
 ```javascript
 {
-    method: "object.create",
+    method: "db.object.create",
     created: { $date: 1767225600000 },
     object: [{
         image: "binary[0]",

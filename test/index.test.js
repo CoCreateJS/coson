@@ -108,7 +108,7 @@ test("defaults to operator-preserving decoding", () => {
 
 test("associates CRUD binaries with each object and reassembles repeatedly", () => {
     const value = {
-        method: "object.create",
+        method: "db.object.create",
         object: [
             {
                 name: "image.png",
@@ -144,7 +144,7 @@ test("associates CRUD binaries with each object and reassembles repeatedly", () 
 
 test("supports object-local binaries on a single CRUD object", () => {
     const value = {
-        method: "object.update",
+        method: "db.object.update",
         object: { id: "asset-1", file: new Uint8Array([9, 8, 7]) }
     };
     const prepared = decode(encode(value), { operators: false });
@@ -156,7 +156,7 @@ test("supports object-local binaries on a single CRUD object", () => {
 
 test("splits a legacy CRUD envelope binary list into object-local sections", () => {
     const prepared = {
-        method: "object.create",
+        method: "db.object.create",
         object: [
             { name: "image.png", file: "binary[0]" },
             { name: "video.mp4", file: "binary[1]" }
@@ -178,7 +178,7 @@ test("splits a legacy CRUD envelope binary list into object-local sections", () 
 
 test("reassembles mutated object-local binary arrays without stale references", () => {
     const prepared = decode(encode({
-        method: "object.create",
+        method: "db.object.create",
         object: { first: new Uint8Array([1]) }
     }), { operators: false });
 
@@ -198,7 +198,7 @@ test("reassembles mutated object-local binary arrays without stale references", 
 
 test("rejects binary metadata that conflicts with object data", () => {
     const value = {
-        method: "object.create",
+        method: "db.object.create",
         object: { binary: ["application data"], file: new Uint8Array([1]) }
     };
     assert.throws(() => decode(encode(value), { operators: false }), /binary property conflict/);
@@ -206,7 +206,7 @@ test("rejects binary metadata that conflicts with object data", () => {
 
 test("rejects literal object-local references when binary sections are present", () => {
     const value = {
-        method: "object.create",
+        method: "db.object.create",
         object: { label: "binary[0]", file: new Uint8Array([1]) }
     };
 
@@ -224,7 +224,7 @@ test("rejects malformed frames and unsupported input", () => {
 });
 
 test("segmented CoSON keeps structured JSON readable and binary sections native", () => {
-    const value = { method: "object.update", object: { label: "readable", file: new Uint16Array([100, 200]) } };
+    const value = { method: "db.object.update", object: { label: "readable", file: new Uint16Array([100, 200]) } };
     const segments = encodeSegments(value);
     assert.equal(typeof segments.json, "string");
     assert.match(segments.json, /readable/);

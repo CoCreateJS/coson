@@ -436,7 +436,7 @@ This converts native JavaScript values into CoSON operators, extracts raw binary
 
     encode(value, { operators: false })
 
-This accepts a prepared operator representation. For CRUD methods (`object.create`, `object.read`, `object.update`, and `object.delete`), it reads descriptors from each target object, extracts raw bytes, replaces object-local references with the existing wire-level `$binary` operator, and constructs the frame. It does not run native-value conversion. Non-CRUD messages retain root-owned binary metadata.
+This accepts a prepared operator representation. For CRUD methods (`db.object.create`, `db.object.read`, `db.object.update`, and `db.object.delete`), it reads descriptors from each target object, extracts raw bytes, replaces object-local references with the existing wire-level `$binary` operator, and constructs the frame. It does not run native-value conversion. Non-CRUD messages retain root-owned binary metadata.
 
 When `operators` is false, each descriptor must be a one-key object using a registered binary descriptor key; its value must be a `Uint8Array` containing raw bytes. All sections must be referenced. References must identify an existing section, and section byte lengths must satisfy type alignment. SharedArrayBuffer-backed bytes are rejected.
 
@@ -488,7 +488,7 @@ The earlier `reconstruct` option remains supported for backward compatibility. A
 The wire-level binary operator remains `{ "$binary": [sectionIndex, typeIdentifier] }`. With `operators: false`, decoding parses the structured JSON and traverses it to replace each binary wire operator with `binary[index]` within its owning CRUD object. Other operators, such as `$date`, remain in the structured representation. Each owning object receives its own `binary` array of one-key descriptors containing views over corresponding raw section bytes. For example:
 
     {
-        "method": "object.create",
+        "method": "db.object.create",
         "created": { "$date": 1767225600000 },
         "object": [{
             "image": "binary[0]",

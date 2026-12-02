@@ -471,10 +471,10 @@ function objectBinaryReference(value) {
 }
 
 const objectMethods = new Set([
-    "object.create",
-    "object.read",
-    "object.update",
-    "object.delete"
+    "db.object.create",
+    "db.object.read",
+    "db.object.update",
+    "db.object.delete"
 ]);
 
 function hasObjectScope(value) {
