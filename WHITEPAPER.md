@@ -76,7 +76,7 @@ The proposed index uses path segments rather than dot-separated strings so liter
 In the current implementation, `decode(frame, { operators: false })` leaves operators in structured form. For CRUD messages, binary references and raw byte descriptors are attached to each owning object:
 
     {
-        method: "db.object.create",
+        execute: "db.object.create",
         object: [{
             image: "binary[0]",
             pixels: "binary[1]",

@@ -488,7 +488,7 @@ The earlier `reconstruct` option remains supported for backward compatibility. A
 The wire-level binary operator remains `{ "$binary": [sectionIndex, typeIdentifier] }`. With `operators: false`, decoding parses the structured JSON and traverses it to replace each binary wire operator with `binary[index]` within its owning CRUD object. Other operators, such as `$date`, remain in the structured representation. Each owning object receives its own `binary` array of one-key descriptors containing views over corresponding raw section bytes. For example:
 
     {
-        "method": "db.object.create",
+        "execute": "db.object.create",
         "created": { "$date": 1767225600000 },
         "object": [{
             "image": "binary[0]",
