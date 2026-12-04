@@ -1,6 +1,6 @@
 {
   "name": "@cocreate/coson",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Portable JavaScript serialization with lossless structured types and raw binary sections.",
   "keywords": [
     "cocreate",

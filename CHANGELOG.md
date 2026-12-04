@@ -1,3 +1,24 @@
+# [2.0.0](https://github.com/CoCreateJS/coson/compare/v1.0.0...v2.0.0) (2026-12-04)
+
+
+* feat!: use camelCase identity fields ([b2c6422](https://github.com/CoCreateJS/coson/commit/b2c642220079c3b9bcea72a81329be5f28eee6ea))
+
+
+### Bug Fixes
+
+* align CRUD methods with DB namespace ([aa0334b](https://github.com/CoCreateJS/coson/commit/aa0334b31e29ea01af007099bac9db4ca58f18f9))
+* standardize execute database payloads ([7507709](https://github.com/CoCreateJS/coson/commit/7507709c14a028b676d6a46ee96cbfe4952d2801))
+
+
+### Features
+
+* **coson:** refine transport value encoding ([881ebea](https://github.com/CoCreateJS/coson/commit/881ebeafa168e1e7cec76d5b5bef070f80a48ea0))
+
+
+### BREAKING CHANGES
+
+* Replace organization_id and user_id contracts with organizationId and userId.
+
 # 1.0.0 (2026-11-18)
 
 
