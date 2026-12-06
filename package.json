@@ -3,10 +3,14 @@
   "version": "2.0.0",
   "description": "Portable JavaScript serialization with lossless structured types and raw binary sections.",
   "keywords": [
-    "cocreate",
+    "javascript",
     "serialization",
     "binary",
-    "structured-clone"
+    "data-format",
+    "structured-clone",
+    "interoperability",
+    "nodejs",
+    "cocreatejs"
   ],
   "type": "module",
   "main": "./src/index.js",
