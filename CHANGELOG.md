@@ -1,3 +1,10 @@
+## [2.0.1](https://github.com/CoCreateJS/coson/compare/v2.0.0...v2.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* update dependencies and release automation ([7bdda09](https://github.com/CoCreateJS/coson/commit/7bdda09c11cbf1d24711823586699502df88121b))
+
 # [2.0.0](https://github.com/CoCreateJS/coson/compare/v1.0.0...v2.0.0) (2026-12-04)
 
 
