@@ -218,9 +218,7 @@ test("rejects malformed frames and unsupported input", () => {
     assert.throws(() => decode(Uint8Array.from([...encode(null), 0])), /trailing/i);
     const circular = {};
     circular.self = circular;
-    assert.throws(() => encode(circular), /circular or shared/i);
-    const shared = {};
-    assert.throws(() => encode({ a: shared, b: shared }), /circular or shared/i);
+    assert.throws(() => encode(circular), /circular reference/i);
 });
 
 test("segmented CoSON keeps structured JSON readable and binary sections native", () => {
@@ -234,4 +232,61 @@ test("segmented CoSON keeps structured JSON readable and binary sections native"
     const preserved = decodeSegments(segments, { operators: false });
     assert.equal(preserved.object.file, "binary[0]");
     assert.equal(preserved.object.binary[0].$Uint16Array.byteLength, 4);
+});
+
+test("serializes shared references independently across encoding APIs", () => {
+    const values = [
+        { nested: { value: undefined } },
+        [1, undefined],
+        new Date(1234),
+        Object.assign(/abc/g, { lastIndex: 2 }),
+        new Map([["key", { value: 1 }]]),
+        new Set([1, 2]),
+        new Uint8Array([1, 2]).buffer,
+        new Uint16Array([100, 200]),
+        new DataView(new Uint8Array([1, 2]).buffer),
+        { $number: "-0" }
+    ];
+    if (typeof Buffer !== "undefined") values.push(Buffer.from([1, 2]));
+    for (const [pack, unpack] of [[encode, decode], [encodeSegments, decodeSegments]]) {
+        for (const index of [true, false]) {
+            for (const shared of values) {
+                const value = { a: shared, b: [shared, { c: shared }] };
+                const result = unpack(pack(value, { index }), { operators: true });
+                same(result, value);
+                assert.notEqual(result.a, result.b[0]);
+                assert.notEqual(result.b[0], result.b[1].c);
+            }
+            const shared = { name: "example", nested: { active: true } };
+            const envelope = {
+                execute: "db.object.update",
+                object: [{ profile: shared }],
+                $update: [{ profile: shared }]
+            };
+            for (const operators of [true, false]) {
+                const result = unpack(pack(envelope, { operators, index }), { operators: false });
+                assert.deepEqual(result, envelope);
+                assert.notEqual(result.object[0].profile, result.$update[0].profile);
+            }
+        }
+    }
+});
+
+test("rejects active ancestor cycles across encoding APIs", () => {
+    const direct = {};
+    direct.self = direct;
+    const indirect = { child: [] };
+    indirect.child.push(indirect);
+    const map = new Map();
+    map.set("self", map);
+    const set = new Set();
+    set.add(set);
+    const regexp = /abc/;
+    regexp.lastIndex = regexp;
+    for (const pack of [encode, encodeSegments]) {
+        for (const index of [true, false]) {
+            for (const value of [direct, indirect, map, set, regexp])
+                assert.throws(() => pack(value, { index }), /circular reference/i);
+        }
+    }
 });
