@@ -159,147 +159,151 @@ function transform(value, state, depth = 0) {
     }
 
     if (state.seen.has(value))
-        fail("circular or shared reference");
+        fail("circular reference");
 
     state.seen.add(value);
 
-    symbols(value);
+    try {
+        symbols(value);
 
-    const prototype = Object.getPrototypeOf(value);
+        const prototype = Object.getPrototypeOf(value);
 
-    if (prototype === ArrayBuffer.prototype)
-        return binary(value, state, 0);
+        if (prototype === ArrayBuffer.prototype)
+            return binary(value, state, 0);
 
-    if (ArrayBuffer.isView(value)) {
-        for (let i = 1; i < types.length; i++) {
-            if (types[i] && prototype === types[i].prototype)
-                return binary(value, state, i);
+        if (ArrayBuffer.isView(value)) {
+            for (let i = 1; i < types.length; i++) {
+                if (types[i] && prototype === types[i].prototype)
+                    return binary(value, state, i);
+            }
+
+            fail("unsupported binary type");
         }
 
-        fail("unsupported binary type");
-    }
+        if (prototype === Date.prototype) {
+            return mark(
+                state,
+                "$date",
+                Number.isNaN(value.getTime())
+                    ? null
+                    : value.getTime()
+            );
+        }
 
-    if (prototype === Date.prototype) {
-        return mark(
-            state,
-            "$date",
-            Number.isNaN(value.getTime())
-                ? null
-                : value.getTime()
-        );
-    }
-
-    if (prototype === RegExp.prototype) {
-        return mark(state, "$regexp", [
-            value.source,
-            value.flags,
-            transform(value.lastIndex, state, depth + 1)
-        ]);
-    }
-
-    if (prototype === Map.prototype) {
-        const entries = [];
-
-        for (const [key, item] of value) {
-            entries.push([
-                transform(key, state, depth + 1),
-                transform(item, state, depth + 1)
+        if (prototype === RegExp.prototype) {
+            return mark(state, "$regexp", [
+                value.source,
+                value.flags,
+                transform(value.lastIndex, state, depth + 1)
             ]);
         }
 
-        return mark(state, "$map", entries);
-    }
+        if (prototype === Map.prototype) {
+            const entries = [];
 
-    if (prototype === Set.prototype) {
-        const entries = [];
+            for (const [key, item] of value) {
+                entries.push([
+                    transform(key, state, depth + 1),
+                    transform(item, state, depth + 1)
+                ]);
+            }
 
-        for (const item of value)
-            entries.push(transform(item, state, depth + 1));
-
-        return mark(state, "$set", entries);
-    }
-
-    const keys = Object.keys(value);
-
-    if (own(value, "toJSON")) {
-        const hook = descriptor(value, "toJSON");
-
-        if (typeof hook === "function")
-            fail("custom toJSON is unsupported");
-    }
-
-    if (Array.isArray(value)) {
-        if (
-            prototype !== Array.prototype ||
-            keys.length !== value.length ||
-            "toJSON" in Array.prototype
-        ) {
-            fail("unsupported array shape");
+            return mark(state, "$map", entries);
         }
+
+        if (prototype === Set.prototype) {
+            const entries = [];
+
+            for (const item of value)
+                entries.push(transform(item, state, depth + 1));
+
+            return mark(state, "$set", entries);
+        }
+
+        const keys = Object.keys(value);
+
+        if (own(value, "toJSON")) {
+            const hook = descriptor(value, "toJSON");
+
+            if (typeof hook === "function")
+                fail("custom toJSON is unsupported");
+        }
+
+        if (Array.isArray(value)) {
+            if (
+                prototype !== Array.prototype ||
+                keys.length !== value.length ||
+                "toJSON" in Array.prototype
+            ) {
+                fail("unsupported array shape");
+            }
+
+            let result;
+
+            for (let i = 0; i < value.length; i++) {
+                if (keys[i] !== String(i))
+                    fail("sparse array or extra array property");
+
+                const original = descriptor(value, i);
+                const item = transform(original, state, depth + 1);
+
+                if (!result && !Object.is(original, item)) {
+                    result = new Array(value.length);
+
+                    for (let j = 0; j < i; j++)
+                        result[j] = value[j];
+                }
+
+                if (result)
+                    result[i] = item;
+            }
+
+            return result || value;
+        }
+
+        if (
+            prototype !== Object.prototype &&
+            prototype !== null
+        ) {
+            fail("unsupported prototype");
+        }
+
+        if (
+            prototype === Object.prototype &&
+            "toJSON" in Object.prototype
+        ) {
+            fail("inherited toJSON");
+        }
+
+        const literal =
+            keys.length === 1 &&
+            operators.has(keys[0]);
 
         let result;
 
-        for (let i = 0; i < value.length; i++) {
-            if (keys[i] !== String(i))
-                fail("sparse array or extra array property");
-
-            const original = descriptor(value, i);
+        for (let i = 0; i < keys.length; i++) {
+            const key = keys[i];
+            const original = descriptor(value, key);
             const item = transform(original, state, depth + 1);
 
+            if (literal)
+                return mark(state, "$literal", [[key, item]]);
+
             if (!result && !Object.is(original, item)) {
-                result = new Array(value.length);
+                result = Object.create(null);
 
                 for (let j = 0; j < i; j++)
-                    result[j] = value[j];
+                    result[keys[j]] = value[keys[j]];
             }
 
             if (result)
-                result[i] = item;
+                result[key] = item;
         }
 
         return result || value;
+    } finally {
+        state.seen.delete(value);
     }
-
-    if (
-        prototype !== Object.prototype &&
-        prototype !== null
-    ) {
-        fail("unsupported prototype");
-    }
-
-    if (
-        prototype === Object.prototype &&
-        "toJSON" in Object.prototype
-    ) {
-        fail("inherited toJSON");
-    }
-
-    const literal =
-        keys.length === 1 &&
-        operators.has(keys[0]);
-
-    let result;
-
-    for (let i = 0; i < keys.length; i++) {
-        const key = keys[i];
-        const original = descriptor(value, key);
-        const item = transform(original, state, depth + 1);
-
-        if (literal)
-            return mark(state, "$literal", [[key, item]]);
-
-        if (!result && !Object.is(original, item)) {
-            result = Object.create(null);
-
-            for (let j = 0; j < i; j++)
-                result[keys[j]] = value[keys[j]];
-        }
-
-        if (result)
-            result[key] = item;
-    }
-
-    return result || value;
 }
 
 /*
