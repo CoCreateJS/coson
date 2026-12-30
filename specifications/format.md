@@ -55,9 +55,9 @@ Currently defined versions:
 
 | Version | Description |
 |---|---|
-| 3 | Unindexed structured representation |
-| 4 | Optional indexed reconstruction |
-| 5 | Normalized binary references, optional indexed reconstruction |
+| 3 | Unindexed structured representation; legacy binary references when sections exist |
+| 4 | Optional indexed reconstruction; legacy binary references when sections exist |
+| 5 | Normalized numeric binary references and binary sections, optional indexed reconstruction |
 
 Wire format versions are independent of package release versions.
 
@@ -243,7 +243,7 @@ The decoder restores the original object without interpreting its key as an oper
 
 ## 6. Binary Representation
 
-New wire references are single-key objects: `{ "$binary": 0 }`. The argument is a zero-based section index. Legacy two-element wire arguments are accepted for their index only after validating historical type IDs (integers 0–14). Binary constructors and file metadata are not encoded. All binary reconstruction returns Uint8Array.
+Version 5 wire references are single-key objects: `{ "$binary": 0 }`. The argument is a zero-based section index. Versions 3 and 4 require legacy two-element references: `[index, typeId]`. The type ID must be an integer from 0 through 14; it is validated but does not select a constructor. Unversioned segmented inputs accept either form. Version 5 requires at least one binary section. Binary constructors and file metadata are not encoded. All binary reconstruction returns Uint8Array.
 
 Each packed section contains a variable integer byte length, one padding-length byte, padding, and raw bytes. New sections use zero padding; existing frames with valid padding remain readable. Bytes retain their original order. Views may retain the backing frame; copy for independent ownership.
 
@@ -320,9 +320,9 @@ Validation must ensure that:
 - Binary-only entries reference binary operators.
 - Reconstruction does not modify object prototypes.
 
-Encoders must produce complete reconstruction indexes.
+Encoders must produce complete reconstruction indexes. For indexed binary-bearing frames, decoders compare the binary-only index against every binary operator discovered in the structured value. They validate the references using the frame version, reject omitted, duplicate, or extra binary entries, and reject unreferenced sections. This validation uses one structured traversal only for indexed frames that contain binary sections. `operators: false` validates references through its existing preservation traversal and does not use the reconstruction index.
 
-The current implementation validates indexed targets individually but does not independently verify index completeness.
+Full reconstruction-index completeness for non-binary operators is not independently checked. Indexed non-binary decoding keeps the path-based fast route and validates each supplied target.
 
 Implementations must not assume that indexed metadata received from an untrusted source is correct.
 
@@ -463,7 +463,7 @@ Decoders must reject unsupported wire format versions.
 
 Existing type identifiers and operator meanings must not be reassigned within a compatible format revision.
 
-New binary frames use version 5; non-binary frames retain versions 3/4. Readers accept versions 3–5. Segmented output includes a version property; legacy unversioned segments remain accepted. Older decoders cannot decode normalized binary markers. Transport compatibility must be coordinated separately.
+New binary frames use version 5 and numeric references; versions 3 and 4 use validated legacy `[index, typeId]` references. Version 5 frames require binary sections. Readers accept versions 3–5 and reject reference forms that do not match the version. Segmented output includes a version property; legacy unversioned segments accept both reference forms. Older decoders cannot decode normalized binary markers. Transport compatibility must be coordinated separately.
 
 ## 14. Interoperability
 

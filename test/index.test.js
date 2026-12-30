@@ -38,6 +38,53 @@ function same(actual, expected) {
     }
 }
 
+function varuint(value) {
+    const bytes = [];
+
+    do {
+        let byte = value & 127;
+        value = Math.floor(value / 128);
+        if (value) byte |= 128;
+        bytes.push(byte);
+    } while (value);
+
+    return bytes;
+}
+
+function packedSegments(segments) {
+    const encoder = new TextEncoder();
+    const json = encoder.encode(segments.json);
+    const index = segments.index;
+    const output = [83, 66, 67, segments.version, segments.flags];
+
+    output.push(...varuint(json.length), ...varuint(segments.binaries.length));
+
+    if (segments.flags & 2) {
+        assert.ok(index instanceof Uint8Array);
+        output.push(...varuint(index.length), ...index);
+    }
+
+    output.push(...json);
+
+    for (const section of segments.binaries) {
+        const bytes = new Uint8Array(section.buffer, section.byteOffset, section.byteLength);
+        output.push(...varuint(bytes.length), 0, ...bytes);
+    }
+
+    return Uint8Array.from(output);
+}
+
+function setBinaryIndex(segments, binaryEntries) {
+    const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
+    const [full] = JSON.parse(decoder.decode(segments.index));
+
+    return {
+        ...segments,
+        index: encoder.encode(JSON.stringify([full, binaryEntries]))
+    };
+}
+
 test("round-trips primitives, Unicode, and special numbers", () => {
     for (const value of [null, undefined, true, false, 0, -0, NaN, Infinity, -Infinity, "🌍 café", 0n, -(2n ** 200n)]) {
         const bytes = encode(value);
@@ -305,8 +352,228 @@ test("versions normalized binary frames and validates legacy references", () => 
         const legacy = { json: '{"a":{"$binary":[0,2]}}', flags: 1, binaries: [new Uint8Array([1])] };
         const result = decodeSegments(legacy, { operators: mode });
         assert.deepEqual(mode === false ? result.$binary[0] : result.a, new Uint8Array([1]));
-        for (const type of [-1, 1.5, 999])
+        for (const type of [-1, 1.5, 15, Number.MAX_SAFE_INTEGER + 1])
             assert.throws(() => decodeSegments({ ...legacy, json: JSON.stringify({ a: { $binary: [0, type] } }) }, { operators: mode }), /invalid legacy binary reference/);
         assert.throws(() => decodeSegments({ ...legacy, binaries: [] }, { operators: mode }), /missing binary sections/);
+    }
+});
+
+test("validates complete binary reconstruction indexes in indexed binary frames", () => {
+    const segments = encodeSegments({ bytes: new Uint8Array([1, 2, 3]) });
+    const decoder = new TextDecoder();
+    const entries = JSON.parse(decoder.decode(segments.index));
+    const modes = [true, "binary"];
+
+    for (const mode of [true, false, "binary"]) {
+        assert.doesNotThrow(() => decodeSegments(segments, { operators: mode }));
+        assert.doesNotThrow(() => decode(packedSegments(segments), { operators: mode }));
+    }
+
+    const badIndexes = [
+        [],
+        [entries[1][0], entries[1][0]],
+        [[ ["missing"], "$binary" ]]
+    ];
+
+    for (const binaryEntries of badIndexes) {
+        const malformed = setBinaryIndex(segments, binaryEntries);
+
+        for (const mode of modes) {
+            assert.throws(
+                () => decodeSegments(malformed, { operators: mode }),
+                /invalid binary reconstruction index/
+            );
+            assert.throws(
+                () => decode(packedSegments(malformed), { operators: mode }),
+                /invalid binary reconstruction index/
+            );
+        }
+    }
+
+    const invalidReference = {
+        ...segments,
+        json: segments.json.replace('"$binary":0', '"$binary":7')
+    };
+    const omittedInvalidReference = setBinaryIndex(invalidReference, []);
+
+    for (const mode of [true, false, "binary"]) {
+        assert.throws(
+            () => decodeSegments(omittedInvalidReference, { operators: mode }),
+            /invalid binary reference/
+        );
+        assert.throws(
+            () => decode(packedSegments(omittedInvalidReference), { operators: mode }),
+            /invalid binary reference/
+        );
+    }
+
+    for (const mode of modes) {
+        const unreferenced = {
+            ...segments,
+            json: '{"value":1}',
+            index: new TextEncoder().encode(JSON.stringify([[], []]))
+        };
+        assert.throws(
+            () => decodeSegments(unreferenced, { operators: mode }),
+            /unreferenced binary section/
+        );
+        assert.throws(
+            () => decode(packedSegments(unreferenced), { operators: mode }),
+            /unreferenced binary section/
+        );
+    }
+
+    const preservedWithBadIndex = setBinaryIndex(segments, []);
+    assert.deepEqual(
+        decodeSegments(preservedWithBadIndex, { operators: false }).$binary[0],
+        new Uint8Array([1, 2, 3])
+    );
+});
+
+test("validates binary indexes nested inside extended operators", () => {
+    const segments = encodeSegments({
+        map: new Map([["bytes", new Set([new Uint8Array([4, 5])])]])
+    });
+    const entries = JSON.parse(new TextDecoder().decode(segments.index));
+    assert.equal(entries[1].length, 1);
+
+    for (const mode of [true, "binary"]) {
+        assert.throws(
+            () => decodeSegments(setBinaryIndex(segments, []), { operators: mode }),
+            /invalid binary reconstruction index/
+        );
+        assert.throws(
+            () => decode(packedSegments(setBinaryIndex(segments, [])), { operators: mode }),
+            /invalid binary reconstruction index/
+        );
+    }
+});
+
+test("sectionless binary marker checks cover escaped keys without rejecting literal data", () => {
+    const encoder = new TextEncoder();
+    const index = encoder.encode(JSON.stringify([[], []]));
+
+    for (const [version, flags] of [[3, 1], [4, 3]]) {
+        for (const key of ['"$binary"', '"\\u0024binary"']) {
+            const segments = {
+                version,
+                flags,
+                index: flags & 2 ? index : null,
+                json: `{"value":{${key}:0}}`,
+                binaries: []
+            };
+
+            for (const mode of [true, false, "binary"]) {
+                assert.throws(
+                    () => decodeSegments(segments, { operators: mode }),
+                    /missing binary sections/
+                );
+                assert.throws(
+                    () => decode(packedSegments(segments), { operators: mode }),
+                    /missing binary sections/
+                );
+            }
+        }
+    }
+
+    const literal = {
+        text: '{"$binary":0}',
+        escapedText: "\\u0024binary",
+        operatorShapedData: { $binary: 0 },
+        date: new Date(0)
+    };
+    const packed = encode(literal);
+    const segmented = encodeSegments(literal);
+
+    assert.deepEqual(decode(packed, { operators: true }), literal);
+    assert.deepEqual(decodeSegments(segmented, { operators: true }), literal);
+    assert.doesNotThrow(() => decode(packed, { operators: false }));
+    assert.doesNotThrow(() => decode(packed, { operators: "binary" }));
+});
+
+test("enforces version-specific binary references through every decode path", () => {
+    const original = encodeSegments({
+        map: new Map([["bytes", new Set([new Uint8Array([6, 7])])]])
+    });
+    const legacyJSON = original.json.replaceAll('"$binary":0', '"$binary":[0,2]');
+    const numericJSON = original.json;
+    const legacyPair = { ...original, json: legacyJSON };
+
+    for (const mode of [true, false, "binary"]) {
+        for (const version of [3, 4]) {
+            const legacy = {
+                ...legacyPair,
+                version,
+                flags: version === 3 ? 1 : 3,
+                index: version === 3 ? null : original.index
+            };
+            assert.doesNotThrow(() => decodeSegments(legacy, { operators: mode }));
+            assert.doesNotThrow(() => decode(packedSegments(legacy), { operators: mode }));
+
+            const normalized = {
+                ...original,
+                json: numericJSON,
+                version,
+                flags: version === 3 ? 1 : 3,
+                index: version === 3 ? null : original.index
+            };
+            assert.throws(
+                () => decodeSegments(normalized, { operators: mode }),
+                /invalid binary reference for frame version/
+            );
+            assert.throws(
+                () => decode(packedSegments(normalized), { operators: mode }),
+                /invalid binary reference for frame version/
+            );
+        }
+
+        const versionFiveLegacy = { ...legacyPair, version: 5 };
+        assert.throws(
+            () => decodeSegments(versionFiveLegacy, { operators: mode }),
+            /invalid binary reference for frame version/
+        );
+        assert.throws(
+            () => decode(packedSegments(versionFiveLegacy), { operators: mode }),
+            /invalid binary reference for frame version/
+        );
+
+        const versionFiveWithoutSections = {
+            version: 5,
+            flags: 1,
+            index: null,
+            json: '{"value":1}',
+            binaries: []
+        };
+        assert.throws(
+            () => decodeSegments(versionFiveWithoutSections, { operators: mode }),
+            /missing binary sections/
+        );
+        assert.throws(
+            () => decode(packedSegments(versionFiveWithoutSections), { operators: mode }),
+            /missing binary sections/
+        );
+    }
+
+    for (const value of [original, legacyPair]) {
+        const unversioned = { ...value };
+        delete unversioned.version;
+        unversioned.flags = 1;
+        unversioned.index = null;
+
+        for (const mode of [true, false, "binary"])
+            assert.doesNotThrow(() => decodeSegments(unversioned, { operators: mode }));
+    }
+
+    for (const typeId of Array.from({ length: 15 }, (_, index) => index)) {
+        const legacy = {
+            ...legacyPair,
+            json: legacyPair.json.replace('"$binary":[0,2]', `"$binary":[0,${typeId}]`),
+            version: 4
+        };
+
+        for (const mode of [true, false, "binary"]) {
+            assert.doesNotThrow(() => decodeSegments(legacy, { operators: mode }));
+            assert.doesNotThrow(() => decode(packedSegments(legacy), { operators: mode }));
+        }
     }
 });

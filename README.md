@@ -156,7 +156,7 @@ Not every stage requires complete native object reconstruction.
 
 During serialization, CoSON can generate an index identifying the locations of encoded native types.
 
-The decoder uses this metadata to locate values requiring reconstruction without recursively searching the entire parsed structure.
+For indexed non-binary frames, the decoder uses this metadata to locate values requiring reconstruction without recursively searching the entire parsed structure. Indexed binary frames also verify that the binary-only index contains every binary operator, so those frames require a structured traversal for completeness validation.
 
 When an index is unavailable, recursive reconstruction remains supported.
 
@@ -194,7 +194,7 @@ Wire references contain a global section index; decoded references contain an ow
 
 Default decode preserves operators; true reconstructs non-binary operators and returns binary values as Uint8Array; "binary" restores only binary values. Blob/File metadata must be supplied as application fields if needed. Packed encoding and asynchronous decoding can materialize entire files. Segmented extraction does not read Blob bytes. Socket integration is separate.
 
-Binary payloads use wire version 5, indexed or unindexed. Non-binary payloads retain versions 3/4. The decoder reads legacy versions 3/4; old decoders cannot read normalized binary frames. Segmented output includes a version property; unversioned legacy segments remain readable. Historical benchmark results below describe the previous type-preserving implementation, not this contract.
+Binary payloads use wire version 5 with numeric section indexes. Versions 3 and 4 use legacy `[index, typeId]` references; those type IDs are validated from 0 through 14, but are not used to reconstruct constructors. Version 5 requires binary sections. Unversioned segmented payloads accept both reference forms. Old decoders cannot read normalized version 5 binary frames. Segmented output includes a version property; unversioned legacy segments remain readable. Historical benchmark results below describe an earlier implementation, not this contract.
 
 ## Serialization architecture
 
@@ -372,9 +372,9 @@ Fidelity comparisons are separate from performance comparisons. Performance shou
 
 CoSON's server-first architecture makes decoding latency and memory behavior primary performance considerations.
 
-### Current indexed implementation
+### Historical indexed implementation benchmark
 
-The current experimental indexed implementation was benchmarked using:
+An earlier experimental indexed implementation was benchmarked using:
 
 | Property | Configuration |
 | --- | --- |
@@ -419,7 +419,7 @@ The results show:
 - Extended native types require more reconstruction work.
 - Envelope processing, UTF-8 conversion, and JSON parsing remain part of both decoding modes.
 
-These measurements help identify where decoding optimizations have the greatest potential impact.
+These measurements describe that earlier implementation and are not performance claims for the normalized binary implementation.
 
 ### Performance objectives
 
