@@ -89,10 +89,7 @@ function binary(value, state) {
 
     const index = state.sections.length;
 
-    state.sections.push({
-        bytes,
-        alignment: 1
-    });
+    state.sections.push({ bytes });
 
     return mark(state, "$binary", index);
 }
@@ -153,7 +150,7 @@ function transform(value, state, depth = 0) {
                 fail("Blob requires encodeAsync or encodeSegments");
 
             const index = state.sections.length;
-            state.sections.push({ bytes: value, alignment: 1 });
+            state.sections.push({ bytes: value });
             return mark(state, "$binary", index);
         }
 
@@ -550,7 +547,7 @@ function prepareObjectBinary(owner, state) {
         if (typeof Blob !== "undefined" && entry instanceof Blob) {
             if (!state.allowBlob)
                 fail("Blob requires encodeAsync or encodeSegments");
-            state.sections.push({ bytes: entry, alignment: 1 });
+            state.sections.push({ bytes: entry });
             continue;
         }
 
@@ -561,7 +558,7 @@ function prepareObjectBinary(owner, state) {
             entry.buffer instanceof SharedArrayBuffer)
             fail("shared buffers are unsupported");
 
-        state.sections.push({ bytes: entry, alignment: 1 });
+        state.sections.push({ bytes: entry });
     }
 
     return transformed;
@@ -695,15 +692,8 @@ function pack({ state, index, json }) {
         length +
         (index ? varSize(index.length) + index.length : 0);
 
-    for (const section of sections) {
-        size += varSize(section.bytes.length) + 1;
-
-        section.padding =
-            (section.alignment - size % section.alignment) %
-            section.alignment;
-
-        size += section.padding + section.bytes.length;
-    }
+    for (const section of sections)
+        size += varSize(section.bytes.length) + 1 + section.bytes.length;
 
     const output = new Uint8Array(size);
 
@@ -750,9 +740,7 @@ function pack({ state, index, json }) {
             section.bytes.length
         );
 
-        output[offset++] = section.padding;
-
-        offset += section.padding;
+        output[offset++] = 0;
 
         output.set(section.bytes, offset);
 
@@ -864,12 +852,10 @@ function frame(input) {
     }
 
     const sections = new Array(count);
-    const paddings = new Array(count);
 
     for (let i = 0; i < count; i++) {
         const length = uint();
         const padding = byte();
-        paddings[i] = padding;
 
         if (padding > 7)
             fail("invalid padding");
@@ -889,7 +875,6 @@ function frame(input) {
         flags,
         structured,
         sections,
-        paddings,
         index
     };
 }
