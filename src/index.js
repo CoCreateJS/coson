@@ -625,246 +625,75 @@ function prepareObjectBinary(owner, state) {
     if (!owner || typeof owner !== "object" || Array.isArray(owner))
         return owner;
 
-    const descriptors = binaryDescriptors(owner);
-    const structured = { ...owner };
-    delete structured.binary;
+    const entries = owner.$binary;
+    const prepared = own(owner, "$binary") && Array.isArray(entries);
+    const structured = prepared ? { ...owner } : owner;
+
+    if (prepared)
+        delete structured.$binary;
 
     const start = state.sections.length;
     const visited = new Set();
-    let references = 0;
 
     const transformed = mapBinaryValues(structured, item => {
-        if (operator(item) === "$binary")
-            fail("expected object-local binary reference");
-
-        const index = objectBinaryReference(item);
-
-        if (index === null)
+        if (operator(item) !== "$binary")
             return item;
 
-        if (!descriptors)
-            fail("missing object binary array");
+        const index = item.$binary;
 
-        if (!Number.isSafeInteger(index) || index >= descriptors.length)
+        if (!prepared || !Number.isSafeInteger(index) ||
+            index < 0 || index >= entries.length)
             fail("invalid object binary reference");
 
         visited.add(index);
-        references++;
-
-        return {
-            $binary: [start + index, descriptors[index].type]
-        };
+        return { $binary: start + index };
     });
 
-    if (!references)
+    if (!prepared)
         return owner;
 
-    if (visited.size !== descriptors.length)
+    if (visited.size !== entries.length)
         fail("unreferenced object binary section");
 
-    for (const descriptor of descriptors) {
-        if (
-            typeof SharedArrayBuffer !== "undefined" &&
-            descriptor.bytes.buffer instanceof SharedArrayBuffer
-        ) {
+    for (const entry of entries) {
+        if (!(entry instanceof Uint8Array))
+            fail("invalid binary entry");
+
+        if (typeof SharedArrayBuffer !== "undefined" &&
+            entry.buffer instanceof SharedArrayBuffer)
             fail("shared buffers are unsupported");
-        }
 
-        if (descriptor.bytes.byteLength % descriptor.alignment)
-            fail("invalid binary length");
-
-        state.sections.push({
-            bytes: descriptor.bytes,
-            alignment: descriptor.alignment
-        });
+        state.sections.push({ bytes: entry, alignment: 1 });
     }
 
     return transformed;
-}
-
-function prepareCRUDEnvelopeBinary(value, state) {
-    const target = value.object;
-    const owners = Array.isArray(target) ? target : [target];
-    const rawEntries = value.binary;
-    const descriptors = rawEntries.map(entry =>
-        descriptorType(entry) || nativeBinaryDescriptor(entry)
-    );
-    const referenced = new Set();
-    const byOwner = new Map();
-    let references = 0;
-    let changed = false;
-    const outputOwners = owners.slice();
-
-    for (let i = 0; i < owners.length; i++) {
-        const owner = owners[i];
-
-        if (!owner || typeof owner !== "object" || Array.isArray(owner))
-            continue;
-
-        const structured = { ...owner };
-        delete structured.binary;
-        let ownerReferences = 0;
-        const transformed = mapBinaryValues(structured, item => {
-            if (operator(item) === "$binary")
-                fail("expected prepared binary reference");
-
-            const index = objectBinaryReference(item);
-
-            if (index === null)
-                return item;
-
-            if (!Number.isSafeInteger(index) || index >= descriptors.length || !descriptors[index])
-                fail("invalid envelope binary reference");
-
-            const previousOwner = byOwner.get(index);
-            if (previousOwner !== undefined && previousOwner !== i)
-                fail("envelope binary section is shared between objects");
-
-            byOwner.set(index, i);
-            referenced.add(index);
-            ownerReferences++;
-            references++;
-
-            return { $binary: [index, descriptors[index].type] };
-        });
-
-        if (ownerReferences) {
-            if (own(owner, "$binary"))
-                fail("object binary property conflict");
-
-            outputOwners[i] = transformed;
-            changed = true;
-        }
-    }
-
-    if (!references)
-        return null;
-
-    if (referenced.size !== descriptors.length)
-        fail("unreferenced envelope binary section");
-
-    for (const descriptor of descriptors) {
-        if (
-            typeof SharedArrayBuffer !== "undefined" &&
-            descriptor.bytes.buffer instanceof SharedArrayBuffer
-        ) {
-            fail("shared buffers are unsupported");
-        }
-
-        if (descriptor.bytes.byteLength % descriptor.alignment)
-            fail("invalid binary length");
-
-        state.sections.push({
-            bytes: descriptor.bytes,
-            alignment: descriptor.alignment
-        });
-    }
-
-    if (!changed)
-        return null;
-
-    const result = { ...value };
-    delete result.binary;
-    result.object = Array.isArray(target)
-        ? outputOwners
-        : outputOwners[0];
-    return result;
 }
 
 function prepareBinary(value, state) {
     if (!value || typeof value !== "object" || Array.isArray(value))
         return value;
 
-    // Non-CRUD messages retain the established root-owned `$binary` form.
-    if (!hasObjectScope(value) && own(value, "$binary") && Array.isArray(value.$binary) && value.$binary.length) {
-        const { $binary: entries, ...structured } = value;
-        const typeIds = new Array(entries.length);
-        const visited = new Set();
+    if (!hasObjectScope(value))
+        return prepareObjectBinary(value, state);
 
-        for (let i = 0; i < entries.length; i++) {
-            const descriptor = descriptorType(entries[i]);
-            if (!descriptor)
-                fail("invalid binary entry");
-            if (descriptor.bytes.byteLength % descriptor.alignment)
-                fail("invalid binary length");
-            typeIds[i] = descriptor.type;
-            state.sections.push({ bytes: descriptor.bytes, alignment: descriptor.alignment });
-        }
+    const target = value.object;
+    const owners = Array.isArray(target) ? target : [target];
+    const ownerSet = new Set(owners);
 
-        const transformed = mapBinaryValues(structured, item => {
-            if (objectBinaryReference(item) !== null)
-                fail("expected root binary reference");
-            const index = binaryReference(item);
-            if (index === null)
-                return item;
-            if (!Number.isSafeInteger(index) || index >= entries.length)
-                fail("invalid binary reference");
-            visited.add(index);
-            return { $binary: [index, typeIds[index]] };
-        });
+    mapBinaryValues(value, item => {
+        if (ownerSet.has(item) && item && typeof item === "object")
+            return null;
+        if (operator(item) === "$binary")
+            fail("binary reference outside CRUD object scope");
+        return item;
+    });
 
-        if (visited.size !== entries.length)
-            fail("unreferenced binary section");
+    const output = owners.map(owner => prepareObjectBinary(owner, state));
 
-        return transformed;
-    }
+    if (output.every((owner, i) => Object.is(owner, owners[i])))
+        return value;
 
-    let output = value;
-
-    if (hasObjectScope(value)) {
-        if (Array.isArray(value.binary) && value.binary.length) {
-            const prepared = prepareCRUDEnvelopeBinary(value, state);
-
-            if (prepared) {
-                output = prepared;
-                const transformed = mapBinaryValues(output, item => {
-                    if (objectBinaryReference(item) !== null)
-                        fail("binary reference outside CRUD object scope");
-
-                    return item;
-                });
-
-                return transformed;
-            }
-        }
-
-        const target = value.object;
-
-        if (Array.isArray(target)) {
-            let objects;
-
-            for (let i = 0; i < target.length; i++) {
-                const transformed = prepareObjectBinary(target[i], state);
-
-                if (!Object.is(transformed, target[i])) {
-                    if (!objects)
-                        objects = target.slice();
-
-                    objects[i] = transformed;
-                }
-            }
-
-            if (objects) {
-                output = { ...value, object: objects };
-            }
-        } else {
-            const transformed = prepareObjectBinary(target, state);
-
-            if (!Object.is(transformed, target))
-                output = { ...value, object: transformed };
-        }
-
-        const transformed = mapBinaryValues(output, item => {
-            if (objectBinaryReference(item) !== null)
-                fail("binary reference outside CRUD object scope");
-
-            return item;
-        });
-
-        return transformed;
-    }
-
-    return prepareObjectBinary(value, state);
+    return { ...value, object: Array.isArray(target) ? output : output[0] };
 }
 
 /*
