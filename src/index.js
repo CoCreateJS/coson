@@ -146,8 +146,6 @@ function transform(value, state, depth = 0) {
     state.seen.add(value);
 
     try {
-        symbols(value);
-
         const prototype = Object.getPrototypeOf(value);
 
         if (typeof Blob !== "undefined" && value instanceof Blob) {
@@ -161,6 +159,8 @@ function transform(value, state, depth = 0) {
 
         if (prototype === ArrayBuffer.prototype || ArrayBuffer.isView(value))
             return binary(value, state);
+
+        symbols(value);
 
         if (prototype === Date.prototype) {
             return mark(
