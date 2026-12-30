@@ -709,7 +709,9 @@ function pack({ state, index, json }) {
 
     output.set(MAGIC);
 
-    if (index)
+    if (sections.length)
+        output[3] = 5;
+    else if (index)
         output[3] = 4;
 
     output[4] = state.flags;
@@ -831,13 +833,13 @@ function frame(input) {
 
     const version = byte();
 
-    if (version !== 3 && version !== 4)
+    if (version !== 3 && version !== 4 && version !== 5)
         fail("unsupported frame version");
 
     const flags = byte();
 
     if (
-        (flags & ~(version === 4
+        (flags & ~(version >= 4
             ? OPERATORS | INDEX
             : OPERATORS)) ||
         ((flags & INDEX) && !(flags & OPERATORS))
@@ -1412,6 +1414,7 @@ export function encodeSegments(value, options) {
     const json = JSON.stringify(transformed);
     return {
         json,
+        version: state.sections.length ? 5 : index ? 4 : 3,
         flags: state.flags,
         index,
         binaries: state.sections.map(section => section.bytes)
@@ -1434,7 +1437,12 @@ export function decodeSegments(segments, options) {
         const bytes = toCoSONBytes(value);
         return bytes;
     });
+    const version = segments.version;
+    if (version !== undefined && version !== 3 && version !== 4 && version !== 5)
+        fail("unsupported segment version");
     const flags = segments.flags;
+    if (version === 3 && (flags & INDEX))
+        fail("invalid CoSON segment flags");
     if (!Number.isInteger(flags) || flags < 0 || flags > 3 || Boolean(flags & INDEX) !== Boolean(index))
         fail("invalid CoSON segment flags");
     return decodeParts({ flags, structured: encoder.encode(segments.json), sections, index }, options);
