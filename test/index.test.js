@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decode, decodeSegments, encode, encodeSegments } from "../src/index.js";
+import { decode, decodeSegments, decodeSegmentsAsync, encode, encodeAsync, encodeSegments } from "../src/index.js";
 
 function same(actual, expected) {
     if (expected instanceof Date) {
@@ -12,10 +12,10 @@ function same(actual, expected) {
         assert.equal(actual.flags, expected.flags);
         assert.equal(actual.lastIndex, expected.lastIndex);
     } else if (expected instanceof ArrayBuffer) {
-        assert.ok(actual instanceof ArrayBuffer);
+        assert.equal(actual.constructor, Uint8Array);
         assert.deepEqual(new Uint8Array(actual), new Uint8Array(expected));
     } else if (ArrayBuffer.isView(expected)) {
-        assert.equal(actual.constructor, expected.constructor);
+        assert.equal(actual.constructor, Uint8Array);
         assert.deepEqual(new Uint8Array(actual.buffer, actual.byteOffset, actual.byteLength), new Uint8Array(expected.buffer, expected.byteOffset, expected.byteLength));
     } else if (expected instanceof Map) {
         assert.ok(actual instanceof Map);
@@ -63,7 +63,7 @@ test("round-trips nested values and collision-shaped user data", () => {
     same(decode(encode(value), { operators: true }), value);
 });
 
-test("preserves raw binary values and typed-array constructors", () => {
+test("normalizes native binary values to exact bytes", () => {
     const values = [
         new Int8Array([-1, 0, 127]), new Uint8Array([0, 1, 255]),
         new Uint8ClampedArray([0, 128, 255]), new Int16Array([-32768, 4, 32767]),
@@ -86,13 +86,13 @@ test("typed arrays can view the original encoded buffer", () => {
 test("supports binary views and inspection without reconstruction", () => {
     const view = new DataView(Uint8Array.from([1, 2, 3, 4]).buffer, 1, 2);
     const restoredView = decode(encode(view), { operators: true });
-    assert.ok(restoredView instanceof DataView);
+    assert.ok(restoredView instanceof Uint8Array);
     assert.deepEqual(new Uint8Array(restoredView.buffer, restoredView.byteOffset, restoredView.byteLength), new Uint8Array([2, 3]));
 
     if (typeof Buffer !== "undefined") {
         const buffer = Buffer.from([5, 6, 7]);
-        assert.ok(Buffer.isBuffer(decode(encode(buffer), { operators: true })));
-        assert.deepEqual(decode(encode(buffer), { operators: true }), buffer);
+        assert.equal(decode(encode(buffer), { operators: true }).constructor, Uint8Array);
+        assert.deepEqual(decode(encode(buffer), { operators: true }), new Uint8Array(buffer));
     }
 
     const payload = encode({ value: undefined, date: new Date(1234) });
@@ -124,13 +124,13 @@ test("associates CRUD binaries with each object and reassembles repeatedly", () 
     const frame = encode(value, { operators: true });
     let prepared = decode(frame, { operators: false });
 
-    assert.equal(Object.hasOwn(prepared, "binary"), false);
-    assert.equal(prepared.object[0].nested.preview, "binary[0]");
-    assert.equal(prepared.object[0].source, "binary[1]");
-    assert.equal(prepared.object[1].file, "binary[0]");
-    assert.deepEqual(Object.keys(prepared.object[0].binary[0]), ["$Uint8Array"]);
-    assert.deepEqual(Object.keys(prepared.object[0].binary[1]), ["$Uint16Array"]);
-    assert.deepEqual(Object.keys(prepared.object[1].binary[0]), ["$ArrayBuffer"]);
+    assert.equal(Object.hasOwn(prepared, "$binary"), false);
+    assert.deepEqual(prepared.object[0].nested.preview, { $binary: 0 });
+    assert.deepEqual(prepared.object[0].source, { $binary: 1 });
+    assert.deepEqual(prepared.object[1].file, { $binary: 0 });
+    assert.deepEqual(prepared.object[0].$binary[0], value.object[0].nested.preview);
+    same(prepared.object[0].$binary[1], value.object[0].source);
+    same(prepared.object[1].$binary[0], value.object[1].file);
 
     const initial = prepared;
     for (let i = 0; i < 3; i++) {
@@ -149,31 +149,23 @@ test("supports object-local binaries on a single CRUD object", () => {
     };
     const prepared = decode(encode(value), { operators: false });
 
-    assert.equal(prepared.object.file, "binary[0]");
-    assert.deepEqual(prepared.object.binary[0].$Uint8Array, new Uint8Array([9, 8, 7]));
+    assert.deepEqual(prepared.object.file, { $binary: 0 });
+    assert.deepEqual(prepared.object.$binary[0], new Uint8Array([9, 8, 7]));
     same(decode(encode(prepared, { operators: false }), { operators: true }), value);
 });
 
-test("splits a legacy CRUD envelope binary list into object-local sections", () => {
-    const prepared = {
-        execute: "db.object.create",
-        object: [
-            { name: "image.png", file: "binary[0]" },
-            { name: "video.mp4", file: "binary[1]" }
-        ],
-        binary: [
-            new Uint8Array([1, 2, 3]),
-            new Uint16Array([1000, 2000])
-        ]
-    };
-    const frame = encode(prepared, { operators: false });
-    const decoded = decode(frame, { operators: false });
-
-    assert.equal(Object.hasOwn(decoded, "binary"), false);
-    assert.equal(decoded.object[0].file, "binary[0]");
-    assert.equal(decoded.object[1].file, "binary[0]");
-    assert.deepEqual(decoded.object[0].binary[0].$Uint8Array, new Uint8Array([1, 2, 3]));
-    assert.deepEqual(decoded.object[1].binary[0].$Uint16Array, new Uint8Array(new Uint16Array([1000, 2000]).buffer));
+test("forwards independent prepared owners in either envelope form", () => {
+    for (const key of ["execute", "method"]) {
+        const prepared = {
+            [key]: "db.object.create",
+            object: [
+                { file: { $binary: 0 }, $binary: [new Uint8Array([1])] },
+                { file: { $binary: 0 }, $binary: [new Uint8Array([2])] }
+            ]
+        };
+        for (const [pack, unpack] of [[encode, decode], [encodeSegments, decodeSegments]])
+            assert.deepEqual(unpack(pack(prepared, { operators: false })), prepared);
+    }
 });
 
 test("reassembles mutated object-local binary arrays without stale references", () => {
@@ -182,35 +174,35 @@ test("reassembles mutated object-local binary arrays without stale references", 
         object: { first: new Uint8Array([1]) }
     }), { operators: false });
 
-    prepared.object.binary.push({ $Uint16Array: new Uint8Array(new Uint16Array([20, 30]).buffer) });
-    prepared.object.second = "binary[1]";
+    prepared.object.$binary.push(new Uint8Array(new Uint16Array([20, 30]).buffer));
+    prepared.object.second = { $binary: 1 };
     const received = decode(encode(prepared, { operators: false }), { operators: true });
 
     assert.deepEqual(received.object.first, new Uint8Array([1]));
-    assert.deepEqual(received.object.second, new Uint16Array([20, 30]));
+    same(received.object.second, new Uint16Array([20, 30]));
 
     delete prepared.object.second;
-    prepared.object.binary.splice(1, 1);
+    prepared.object.$binary.splice(1, 1);
     const withoutRemovedBinary = decode(encode(prepared, { operators: false }), { operators: true });
     assert.deepEqual(withoutRemovedBinary.object.first, new Uint8Array([1]));
     assert.equal(Object.hasOwn(withoutRemovedBinary.object, "second"), false);
 });
 
-test("rejects binary metadata that conflicts with object data", () => {
+test("preserves ordinary binary application data", () => {
     const value = {
         execute: "db.object.create",
         object: { binary: ["application data"], file: new Uint8Array([1]) }
     };
-    assert.throws(() => decode(encode(value), { operators: false }), /binary property conflict/);
+    assert.deepEqual(decode(encode(value)).object.binary, value.object.binary);
 });
 
-test("rejects literal object-local references when binary sections are present", () => {
+test("preserves ordinary binary-looking strings", () => {
     const value = {
         execute: "db.object.create",
         object: { label: "binary[0]", file: new Uint8Array([1]) }
     };
 
-    assert.throws(() => decode(encode(value), { operators: false }), /reserved binary reference string/);
+    assert.equal(decode(encode(value)).object.label, "binary[0]");
 });
 
 test("rejects malformed frames and unsupported input", () => {
@@ -230,8 +222,8 @@ test("segmented CoSON keeps structured JSON readable and binary sections native"
     same(decodeSegments(segments, { operators: true }), value);
 
     const preserved = decodeSegments(segments, { operators: false });
-    assert.equal(preserved.object.file, "binary[0]");
-    assert.equal(preserved.object.binary[0].$Uint16Array.byteLength, 4);
+    assert.deepEqual(preserved.object.file, { $binary: 0 });
+    assert.equal(preserved.object.$binary[0].byteLength, 4);
 });
 
 test("serializes shared references independently across encoding APIs", () => {
@@ -288,5 +280,33 @@ test("rejects active ancestor cycles across encoding APIs", () => {
             for (const value of [direct, indirect, map, set, regexp])
                 assert.throws(() => pack(value, { index }), /circular reference/i);
         }
+    }
+});
+
+test("extracts native Blob and File without reading segmented bytes", async () => {
+    for (const value of [new Blob([new Uint8Array([0, 255])]), new File([new Uint8Array([0, 255])], "test.bin")]) {
+        assert.throws(() => encode({ value }), /Blob requires/);
+        const segments = encodeSegments({ value });
+        assert.equal(segments.version, 5);
+        assert.equal(segments.binaries[0], value);
+        assert.deepEqual((await decodeSegmentsAsync(segments, { operators: true })).value, new Uint8Array([0, 255]));
+        assert.deepEqual(decode(await encodeAsync({ value }), { operators: true }).value, new Uint8Array([0, 255]));
+    }
+});
+
+test("versions normalized binary frames and validates legacy references", () => {
+    assert.equal(encode({ a: 1 })[3], 3);
+    assert.equal(encode({ a: new Date(0) })[3], 4);
+    for (const index of [true, false]) {
+        assert.equal(encode({ a: new Uint8Array([1]) }, { index })[3], 5);
+        assert.equal(encodeSegments({ a: new Uint8Array([1]) }, { index }).version, 5);
+    }
+    for (const mode of [true, false, "binary"]) {
+        const legacy = { json: '{"a":{"$binary":[0,2]}}', flags: 1, binaries: [new Uint8Array([1])] };
+        const result = decodeSegments(legacy, { operators: mode });
+        assert.deepEqual(mode === false ? result.$binary[0] : result.a, new Uint8Array([1]));
+        for (const type of [-1, 1.5, 999])
+            assert.throws(() => decodeSegments({ ...legacy, json: JSON.stringify({ a: { $binary: [0, type] } }) }, { operators: mode }), /invalid legacy binary reference/);
+        assert.throws(() => decodeSegments({ ...legacy, binaries: [] }, { operators: mode }), /missing binary sections/);
     }
 });

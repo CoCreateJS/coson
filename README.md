@@ -182,7 +182,7 @@ const restored = decode(forwarded, { operators: "binary" });
 // restored.src is Uint8Array
 ```
 
-Wire references contain a global section index; decoded references contain an owner-local index. CRUD envelopes identified by `method` own sections per object in `object`; other envelopes own sections at the root. Each section must be referenced by exactly one owner. The reserved collection is `$binary`; ordinary `binary` properties and strings are not references. Legacy wire pairs are read as byte indexes, not native type instructions. Legacy prepared collections are not supported.
+Wire references contain a global section index; decoded references contain an owner-local index. CRUD envelopes identified by `execute` (or legacy `method` when `execute` is nullish) own sections per object in `object`; other envelopes own sections at the root. Each section must be referenced by exactly one owner. The reserved collection is `$binary`; ordinary `binary` properties and strings are not references. Legacy wire pairs are validated and read as byte indexes, not native type instructions. Legacy prepared collections are not supported.
 
 | API | Binary behavior |
 |---|---|
@@ -194,7 +194,7 @@ Wire references contain a global section index; decoded references contain an ow
 
 Default decode preserves operators; true reconstructs non-binary operators and returns binary values as Uint8Array; "binary" restores only binary values. Blob/File metadata must be supplied as application fields if needed. Packed encoding and asynchronous decoding can materialize entire files. Segmented extraction does not read Blob bytes. Socket integration is separate.
 
-New wire markers are incompatible with old decoders. The experimental implementation retains existing framing versions pending compatibility validation. Historical benchmark results below describe the previous type-preserving implementation, not this contract.
+Binary payloads use wire version 5, indexed or unindexed. Non-binary payloads retain versions 3/4. The decoder reads legacy versions 3/4; old decoders cannot read normalized binary frames. Segmented output includes a version property; unversioned legacy segments remain readable. Historical benchmark results below describe the previous type-preserving implementation, not this contract.
 
 ## Serialization architecture
 
@@ -530,7 +530,7 @@ Current limitations include:
 - Custom object prototypes are not preserved.
 - Shared-memory semantics are not preserved.
 - Blob and File require segmented or asynchronous encoding; streams are unsupported.
-- Zero-copy reconstruction depends on alignment and buffer compatibility.
+- Memory-backed binary reconstruction can share the section backing buffer.
 - A small decoded binary view may retain the entire original payload buffer.
 - The complete CoSON payload is binary, not a standalone JSON document.
 - Unsupported format versions and malformed payloads cause decoding errors.

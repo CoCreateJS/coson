@@ -57,6 +57,7 @@ Currently defined versions:
 |---|---|
 | 3 | Unindexed structured representation |
 | 4 | Optional indexed reconstruction |
+| 5 | Normalized binary references, optional indexed reconstruction |
 
 Wire format versions are independent of package release versions.
 
@@ -75,7 +76,7 @@ The reconstruction index flag requires the extended type operator flag.
 
 Version 3 supports only the extended type operator flag.
 
-Version 4 supports both flags.
+Versions 4 and 5 support both flags.
 
 Decoders must reject unsupported feature flags.
 
@@ -242,7 +243,7 @@ The decoder restores the original object without interpreting its key as an oper
 
 ## 6. Binary Representation
 
-New wire references are single-key objects: `{ "$binary": 0 }`. The argument is a zero-based section index. Legacy two-element wire arguments are accepted for their index only. Binary constructors and file metadata are not encoded. All binary reconstruction returns Uint8Array.
+New wire references are single-key objects: `{ "$binary": 0 }`. The argument is a zero-based section index. Legacy two-element wire arguments are accepted for their index only after validating historical type IDs (integers 0–14). Binary constructors and file metadata are not encoded. All binary reconstruction returns Uint8Array.
 
 Each packed section contains a variable integer byte length, one padding-length byte, padding, and raw bytes. New sections use zero padding; existing frames with valid padding remain readable. Bytes retain their original order. Views may retain the backing frame; copy for independent ownership.
 
@@ -343,7 +344,7 @@ The encoded result is returned as a Uint8Array.
 
 ### 8.1 Encoding API
 
-`encode(value, options)` defaults to operators:true. With operators:false, prepared owners contain `$binary: [bytes]` and references `{ $binary: index }`. Every section must be referenced. CRUD scope is identified by method and uses each object in object as an independent owner; other envelopes use root ownership. Re-encoding removes collections and translates local indexes to global section indexes without mutating input. Shared buffers are unsupported. Index generation can be disabled with index:false.
+`encode(value, options)` defaults to operators:true. With operators:false, prepared owners contain `$binary: [bytes]` and references `{ $binary: index }`. Every section must be referenced. CRUD scope is identified by execute, falling back to method when execute is nullish and uses each object in object as an independent owner; other envelopes use root ownership. Re-encoding removes collections and translates local indexes to global section indexes without mutating input. Shared buffers are unsupported. Index generation can be disabled with index:false.
 
 encodeSegments retains native Blob/File sections without reading them; encodeAsync materializes them for packed output. Synchronous encode rejects Blob/File.
 
@@ -462,7 +463,7 @@ Decoders must reject unsupported wire format versions.
 
 Existing type identifiers and operator meanings must not be reassigned within a compatible format revision.
 
-The experimental normalized marker changes decoding compatibility while retaining existing framing versions. A versioning decision is required before release.
+New binary frames use version 5; non-binary frames retain versions 3/4. Readers accept versions 3–5. Segmented output includes a version property; legacy unversioned segments remain accepted. Older decoders cannot decode normalized binary markers. Transport compatibility must be coordinated separately.
 
 ## 14. Interoperability
 
