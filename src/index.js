@@ -729,7 +729,7 @@ function prepareCRUDEnvelopeBinary(value, state) {
         });
 
         if (ownerReferences) {
-            if (own(owner, "binary"))
+            if (own(owner, "$binary"))
                 fail("object binary property conflict");
 
             outputOwners[i] = transformed;
@@ -1445,17 +1445,15 @@ function applyIndex(value, entries, sections, binaryOnly) {
  *
  * Converts encoded binary operators:
  *
- *     { $binary: [0, 2] }
+ *     { $binary: 0 }
  *
  * Into owner-local direct references:
  *
- *     "binary[0]"
+ *     { $binary: 0 }
  *
  * And attaches byte descriptors to each owner:
  *
- *     binary: [
- *         { $Uint8Array: bytes }
- *     ]
+ *     $binary: [bytes]
  *
  * CRUD object scopes remain inside the original message envelope.
  * No native application values are reconstructed.
@@ -1472,12 +1470,6 @@ function preserveObjectBinary(value, sections, owner, ownerBySection) {
         // A binary reference belongs to exactly one object. Reusing a
         // transport section across different owners is ambiguous.
 
-        if (
-            binaryReference(item) !== null ||
-            objectBinaryReference(item) !== null
-        )
-            fail("reserved binary reference string");
-
         const key = operator(item);
 
         if (key !== "$binary")
@@ -1485,20 +1477,12 @@ function preserveObjectBinary(value, sections, owner, ownerBySection) {
 
         const argument = item.$binary;
 
-        if (!Array.isArray(argument) || argument.length !== 2)
-            fail("invalid binary operator");
+        const index = Array.isArray(argument) && argument.length === 2
+            ? argument[0]
+            : argument;
 
-        const [index, type] = argument;
-
-        if (
-            !Number.isSafeInteger(index) ||
-            index < 0 ||
-            index >= sections.length ||
-            !Number.isInteger(type) ||
-            !types[type]
-        ) {
+        if (!Number.isSafeInteger(index) || index < 0 || index >= sections.length)
             fail("invalid binary reference");
-        }
 
         const claimedBy = ownerBySection.get(index);
 
@@ -1510,36 +1494,15 @@ function preserveObjectBinary(value, sections, owner, ownerBySection) {
         let localIndex = localByGlobal.get(index);
 
         if (localIndex === undefined) {
-            const bytes = sections[index];
-            const Type = types[type];
-            const alignment = Type.BYTES_PER_ELEMENT || 1;
-
-            if (
-                type !== 0 &&
-                type !== 12 &&
-                bytes.byteLength % alignment
-            ) {
-                fail("invalid binary length");
-            }
-
             localIndex = entries.length;
             localByGlobal.set(index, localIndex);
-            const name = type === 14 ? "Buffer" : Type.name;
-            entries.push({ [`$${name}`]: bytes });
-        } else {
-            const name = Object.keys(entries[localIndex])[0];
-            const expected = type === 14
-                ? "$Buffer"
-                : `$${types[type].name}`;
-
-            if (name !== expected)
-                fail("conflicting binary types");
+            entries.push(sections[index]);
         }
 
         visited.add(index);
         references++;
 
-        return `binary[${localIndex}]`;
+        return { $binary: localIndex };
     });
 
     return { value: transformed, entries, visited, references };
@@ -1578,7 +1541,7 @@ function preserveBinary(value, sections) {
             if (own(owner, "binary"))
                 fail("object binary property conflict");
 
-            define(result.value, "binary", result.entries);
+            define(result.value, "$binary", result.entries);
             ownerResults.set(owner, result.value);
             references += result.references;
 
@@ -1615,7 +1578,10 @@ function preserveBinary(value, sections) {
                 transformed = { ...value, object: result };
         }
 
-        transformed = mapBinaryValues(transformed, item => {
+        // Validate the original envelope outside its object owners.
+        mapBinaryValues(value, item => {
+            if (ownerResults.has(item))
+                return null;
             if (operator(item) === "$binary")
                 fail("binary value outside CRUD object scope");
             return item;
@@ -1640,8 +1606,8 @@ function preserveBinary(value, sections) {
  *
  * operators: false
  *     Preserve encoded operators.
- *     Replace binary operators with path references.
- *     Attach typed binary sections to root $binary.
+ *     Replace binary operators with owner-local index references.
+ *     Attach raw binary sections to each owner’s $binary collection.
  *
  * The previous reconstruct option remains supported
  * for backward compatibility.
