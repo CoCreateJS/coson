@@ -1320,13 +1320,13 @@ function decodeParts({ flags, structured, sections, index }, options) {
         fail("invalid operators mode");
     }
 
-    const value = JSON.parse(
-        decoder.decode(structured)
-    );
+    const json = decoder.decode(structured);
+    const value = JSON.parse(json);
 
-    // Operator-bearing frames cannot reference absent binary sections.
-    // Keep the ordinary JSON fast path free of traversal.
-    if (!sections.length && (flags & OPERATORS) && collectIndex(value)[1].length)
+    // Ordinary extended values do not need a second discovery traversal.
+    // Only inspect sectionless payloads that could contain a binary marker.
+    if (!sections.length && (flags & OPERATORS) &&
+        (json.includes('"$binary"') || json.includes('\\u')) && collectIndex(value)[1].length)
         fail("missing binary sections");
 
     // Preserve the encoded representation.
