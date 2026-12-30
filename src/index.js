@@ -8,24 +8,6 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const BufferType = globalThis.Buffer;
 
-const types = [
-    ArrayBuffer,
-    Int8Array,
-    Uint8Array,
-    Uint8ClampedArray,
-    Int16Array,
-    Uint16Array,
-    Int32Array,
-    Uint32Array,
-    Float32Array,
-    Float64Array,
-    globalThis.BigInt64Array,
-    globalThis.BigUint64Array,
-    DataView,
-    globalThis.Float16Array,
-    BufferType
-];
-
 const operators = new Set([
     "$number",
     "$bigint",
@@ -89,8 +71,8 @@ function symbols(value) {
     }
 }
 
-function binary(value, state, type) {
-    const bytes = type === 0
+function binary(value, state) {
+    const bytes = !ArrayBuffer.isView(value)
         ? new Uint8Array(value)
         : new Uint8Array(
             value.buffer,
@@ -177,17 +159,8 @@ function transform(value, state, depth = 0) {
             return mark(state, "$binary", index);
         }
 
-        if (prototype === ArrayBuffer.prototype)
-            return binary(value, state, 0);
-
-        if (ArrayBuffer.isView(value)) {
-            for (let i = 1; i < types.length; i++) {
-                if (types[i] && prototype === types[i].prototype)
-                    return binary(value, state, i);
-            }
-
-            fail("unsupported binary type");
-        }
+        if (prototype === ArrayBuffer.prototype || ArrayBuffer.isView(value))
+            return binary(value, state);
 
         if (prototype === Date.prototype) {
             return mark(
@@ -461,28 +434,6 @@ function writeVar(output, offset, value) {
  * Copy on write: encoding never modifies the caller's object.
  */
 
-function binaryReference(value) {
-    if (typeof value !== "string")
-        return null;
-
-    const match = /^\$binary\[(0|[1-9]\d*)\]$/.exec(value);
-
-    return match && match[0] === value
-        ? Number(match[1])
-        : null;
-}
-
-function objectBinaryReference(value) {
-    if (typeof value !== "string")
-        return null;
-
-    const match = /^binary\[(0|[1-9]\d*)\]$/.exec(value);
-
-    return match && match[0] === value
-        ? Number(match[1])
-        : null;
-}
-
 const objectMethods = new Set([
     "db.object.create",
     "db.object.read",
@@ -496,75 +447,6 @@ function hasObjectScope(value) {
         typeof value === "object" &&
         objectMethods.has(value.method)
     );
-}
-
-function descriptorType(entry) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry))
-        return null;
-
-    const keys = Object.keys(entry);
-
-    if (keys.length !== 1 || !(entry[keys[0]] instanceof Uint8Array))
-        return null;
-
-    const key = keys[0];
-    const type = types.findIndex((Type, index) =>
-        Type && key === (
-            index === 14
-                ? "$Buffer"
-                : `$${Type.name}`
-        )
-    );
-
-    return type < 0
-        ? null
-        : { type, bytes: entry[key], alignment: 1 };
-}
-
-function binaryDescriptors(owner) {
-    if (!Array.isArray(owner?.binary) || !owner.binary.length)
-        return null;
-
-    const descriptors = owner.binary.map(descriptorType);
-
-    return descriptors.every(Boolean)
-        ? descriptors
-        : null;
-}
-
-function nativeBinaryDescriptor(value) {
-    if (!value || typeof value !== "object")
-        return null;
-
-    const prototype = Object.getPrototypeOf(value);
-    let type = -1;
-    let bytes;
-
-    if (prototype === ArrayBuffer.prototype) {
-        type = 0;
-        bytes = new Uint8Array(value);
-    } else if (ArrayBuffer.isView(value)) {
-        type = types.findIndex((Type, index) =>
-            index > 0 && Type && prototype === Type.prototype
-        );
-
-        if (type >= 0) {
-            bytes = new Uint8Array(
-                value.buffer,
-                value.byteOffset,
-                value.byteLength
-            );
-        }
-    }
-
-    if (type < 0)
-        return null;
-
-    return {
-        type,
-        bytes,
-        alignment: 1
-    };
 }
 
 function mapBinaryValues(value, replace, depth = 0) {
@@ -1543,7 +1425,7 @@ export function decodeSegments(segments, options) {
     const index = segments.index == null ? null : toCoSONBytes(segments.index);
     const sections = segments.binaries.map(value => {
         const bytes = toCoSONBytes(value);
-        return bytes.byteOffset % 8 ? new Uint8Array(bytes) : bytes;
+        return bytes;
     });
     const flags = segments.flags;
     if (!Number.isInteger(flags) || flags < 0 || flags > 3 || Boolean(flags & INDEX) !== Boolean(index))

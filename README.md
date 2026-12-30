@@ -2,9 +2,9 @@
 
 ### CoCreate Object Serialization Notation
 
-**One format. Two functions. Zero dependencies.**
+**One format. Zero dependencies.**
 
-CoSON is a lightweight, schemaless, self-contained JavaScript serialization format engineered for **lossless native type preservation, raw binary transport, and memory-efficient server-side decoding**.
+CoSON is a lightweight, schemaless, self-contained JavaScript serialization format engineered for **non-binary native type preservation, raw binary transport, and memory-efficient server-side decoding**.
 
 Designed for distributed systems at scale, CoSON combines native JSON processing, inline type operators, raw binary framing, and indexed reconstruction to minimize unnecessary processing and memory allocation.
 
@@ -103,7 +103,7 @@ const request = {
 };
 
 const payload = encode(request);
-const restored = decode(payload);
+const restored = decode(payload, { operators: true });
 
 console.log(restored.createdAt instanceof Date); // true
 console.log(typeof restored.count);               // bigint
@@ -113,7 +113,7 @@ console.log(restored.bytes instanceof Uint8Array); // true
 
 `encode()` converts supported JavaScript values into a self-contained `Uint8Array`.
 
-`decode()` reconstructs their supported native types and structures.
+`decode()` preserves operators by default; explicit reconstruction restores non-binary native types and binary bytes.
 
 No schema definitions, type registration, or external metadata are required.
 
@@ -162,111 +162,39 @@ When an index is unavailable, recursive reconstruction remains supported.
 
 ```javascript
 const payload = encode(value);
-const restored = decode(payload);
+const restored = decode(payload, { operators: true });
 ```
 
 Index handling is automatic and does not require callers to manage reconstruction paths.
 
 The index introduces some encoding work and payload overhead. Its effectiveness depends on the number and distribution of values requiring reconstruction.
 
-### Operator processing and deferred reconstruction
+## Normalized binary contract
 
-`operators` controls whether CoSON converts native JavaScript values to and from CoSON operators. Encoding defaults to `true`; decoding defaults to `false`, so operator evaluation is opt-in.
+Binary inputs are opaque bytes. CoSON does not preserve the original binary constructor, MIME type or File metadata. Non-binary operators retain their existing behavior.
 
-| Method | `operators` | Behavior |
-|---|---|---|
-| `encode` | `true` (default) | Convert native values to operators and build a transport frame. |
-| `encode` | `false` | Transport an already prepared operator representation and its object-local binary sections without converting non-binary operators. |
-| `decode` | `false` (default) | Preserve operators and expose binary sections through their owning object's `binary` metadata. |
-| `decode` | `true` | Reconstruct supported native JavaScript values. |
-| `decode` | `"binary"` | Reconstruct binary values while preserving non-binary operators. |
-
-The value `"binary"` is decode-only. The earlier `reconstruct` decode option remains available for backward compatibility; a non-nullish `operators` option takes precedence, otherwise the legacy option is consulted.
-
-```javascript
-const frame = encode(value, { operators: true });
-const restored = decode(frame, { operators: true });
-
-// Preserve the CoSON operator representation for inspection or forwarding.
-const prepared = decode(frame, { operators: false });
+```js
+const frame = encode({ src: new Uint16Array([100, 200, 300]) });
+const prepared = decode(frame);
+// { src: { $binary: 0 }, $binary: [Uint8Array of six bytes] }
+const forwarded = encode(prepared, { operators: false });
+const restored = decode(forwarded, { operators: "binary" });
+// restored.src is Uint8Array
 ```
 
-With `operators: false`, decoding leaves non-binary operator objects intact. Binary wire operators become direct string references, and raw bytes are attached to their owning object as typed descriptors. For CRUD methods, each object under `object` owns a separate array; its references start at `binary[0]`:
+Wire references contain a global section index; decoded references contain an owner-local index. CRUD envelopes identified by `method` own sections per object in `object`; other envelopes own sections at the root. Each section must be referenced by exactly one owner. The reserved collection is `$binary`; ordinary `binary` properties and strings are not references. Legacy wire pairs are read as byte indexes, not native type instructions. Legacy prepared collections are not supported.
 
-For example, a message with two binary values is returned in this shape:
-
-```javascript
-{
-    execute: "db.object.create",
-    created: { $date: 1767225600000 },
-    object: [{
-        image: "binary[0]",
-        pixels: "binary[1]",
-        binary: [
-            { $Uint8Array: bytes0 },
-            { $Uint16Array: bytes1 }
-        ]
-    }]
-}
-```
-
-Local indexes are independent: each object in an `object` array may refer to `binary[0]`. Non-CRUD messages retain the root as the binary owner.
-
-Each descriptor key preserves the encoded binary type. The descriptor value is raw bytes, not a reconstructed typed array. Available keys are `$ArrayBuffer`, `$Int8Array`, `$Uint8Array`, `$Uint8ClampedArray`, `$Int16Array`, `$Uint16Array`, `$Int32Array`, `$Uint32Array`, `$Float32Array`, `$Float64Array`, `$BigInt64Array`, `$BigUint64Array`, `$DataView`, `$Float16Array`, and `$Buffer`. `$Float16Array` is available when the runtime provides `Float16Array`; `$Buffer` requires the global Node.js `Buffer` constructor and a matching Buffer value.
-
-| Native binary type | Descriptor operator |
+| API | Binary behavior |
 |---|---|
-| ArrayBuffer | `$ArrayBuffer` |
-| Int8Array, Uint8Array, Uint8ClampedArray | `$Int8Array`, `$Uint8Array`, `$Uint8ClampedArray` |
-| Int16Array, Uint16Array, Int32Array, Uint32Array | `$Int16Array`, `$Uint16Array`, `$Int32Array`, `$Uint32Array` |
-| Float16Array, Float32Array, Float64Array | `$Float16Array`, `$Float32Array`, `$Float64Array` |
-| BigInt64Array, BigUint64Array | `$BigInt64Array`, `$BigUint64Array` |
-| DataView, Buffer | `$DataView`, `$Buffer` |
+| encode / decode | Synchronous packed bytes |
+| encodeAsync | Packed bytes, including Blob/File |
+| encodeSegments | Detached Uint8Array or native Blob/File sections |
+| decodeSegments | Memory-backed sections |
+| decodeSegmentsAsync | Also materializes Blob/File sections |
 
-The references and descriptors are an in-memory representation, not another CoSON wire format. `encode(prepared, { operators: false })` accepts this prepared form and converts references back to the existing wire-level binary operators. CoSON does not execute non-binary operators or evaluate reference strings.
+Default decode preserves operators; true reconstructs non-binary operators and returns binary values as Uint8Array; "binary" restores only binary values. Blob/File metadata must be supplied as application fields if needed. Packed encoding and asynchronous decoding can materialize entire files. Segmented extraction does not read Blob bytes. Socket integration is separate.
 
-For CRUD payloads, each binary-bearing owner must be an object and its `binary` property is reserved for descriptors. Canonical strings matching `binary[n]` are reserved in owners with binary metadata. Every section must be referenced by exactly one owner; missing, stale, conflicting, or unreferenced entries are rejected. With no binary sections, `decode(..., { operators: false })` returns the parsed structured value unchanged.
-
-Creating the representation still parses JSON, traverses the object, and allocates reference strings and descriptor containers. The raw byte views share and retain the payload's backing memory; copy bytes when independent ownership is required or when retaining the full payload is undesirable. This mode should not be assumed to have zero processing or allocation cost.
-
-### Symmetrical operator-preserving transport
-
-An application can forward or modify a prepared envelope and package it into another frame without reconstructing native application values in between:
-
-```javascript
-const incoming = encode(message); // Native values -> frame
-const prepared = decode(incoming, { operators: false });
-
-prepared.server = destination;
-
-const outgoing = encode(prepared, { operators: false });
-const received = decode(outgoing, { operators: true });
-```
-
-`prepared` and a subsequent `decode(outgoing, { operators: false })` contain equivalent operator structures and binary contents. Object and byte-view identity is not guaranteed. The full lifecycle is:
-
-```text
-Native JavaScript
-  → encode(operators: true)
-  → CoSON frame
-  → decode(operators: false)
-  → operator representation + object-local binary metadata
-  → application processing / routing / storage
-  → encode(operators: false)
-  → CoSON frame
-  → decode(operators: true)
-  → Native JavaScript
-```
-
-This supports deferred reconstruction patterns for routing, authorization, workflow processing, CRUD handling, storage, replication, and forwarding. CoSON supplies the representation; it does not itself implement these application integrations or execute CoCreateJS AST operators.
-
-`encode(value, { operators: false })` expects an already prepared operator representation. For CRUD methods it reads each target object's local `binary` descriptors, removes them from structured JSON, converts local references to existing wire markers, preserves other operators, and builds the frame. It does not perform native JavaScript type conversion. The input is not mutated. Sections must use supported descriptor keys with raw `Uint8Array` bytes; every section must be referenced, and multibyte lengths must meet alignment requirements.
-
-CRUD references belong to each object in `object` (one object or an array). Non-CRUD messages continue to use the root as owner. Do not use canonical `binary[index]` strings as literal values in an owner containing binary metadata.
-
-An empty `binary: []` is ordinary structured data; omit it when the owner has no binary sections.
-
-Disabling operator processing does not disable framing or all structured work. CoSON still inspects references, serializes JSON, and can generate reconstruction indexes. Frame construction allocates output storage and copies structured and binary bytes. No benchmark claims are made here for this mode.
+New wire markers are incompatible with old decoders. The experimental implementation retains existing framing versions pending compatibility validation. Historical benchmark results below describe the previous type-preserving implementation, not this contract.
 
 ## Serialization architecture
 
@@ -364,7 +292,7 @@ Benefits include:
 
 ### Zero-copy decoding
 
-When alignment and buffer compatibility permit, CoSON can reconstruct typed arrays as views into the existing encoded payload.
+CoSON returns byte views into the existing encoded payload where possible.
 
 This avoids allocating and copying an additional binary backing buffer.
 
@@ -374,7 +302,7 @@ const original = {
 };
 
 const payload = encode(original);
-const restored = decode(payload);
+const restored = decode(payload, { operators: true });
 ```
 
 Zero-copy reconstruction is conditional. Some binary types or buffer layouts require copying.
@@ -410,7 +338,7 @@ CoSON extends that foundation to preserve supported JavaScript types, structures
 
 Supported values can be nested inside supported objects, arrays, Maps, and Sets.
 
-Losslessness refers to the supported data model. Arbitrary JavaScript objects, executable behavior, and shared reference identity are outside its current scope.
+Binary losslessness means exact bytes, not original constructors. Non-binary losslessness refers to the supported data model. Arbitrary JavaScript objects, executable behavior, and shared reference identity are outside its current scope.
 
 ## Type fidelity benchmarks
 
@@ -601,7 +529,7 @@ Current limitations include:
 - Functions, symbols, and executable behavior are not serialized.
 - Custom object prototypes are not preserved.
 - Shared-memory semantics are not preserved.
-- `Blob`, `File`, streams, and asynchronous binary sources are not supported by the synchronous encoder.
+- Blob and File require segmented or asynchronous encoding; streams are unsupported.
 - Zero-copy reconstruction depends on alignment and buffer compatibility.
 - A small decoded binary view may retain the entire original payload buffer.
 - The complete CoSON payload is binary, not a standalone JSON document.
@@ -623,7 +551,7 @@ CoSON is not tied to a particular database, framework, communication protocol, o
 
 ---
 
-**One format. Two functions. Zero dependencies.**
+**One format. Zero dependencies.**
 
 **Encode at the edge. Decode at scale.**
 

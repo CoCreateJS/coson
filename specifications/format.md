@@ -13,7 +13,7 @@ The format combines:
 - Inline type operators.
 - Raw binary sections.
 - Optional reconstruction indexing.
-- Alignment-aware binary reconstruction.
+- Byte-oriented binary reconstruction.
 
 The public `operators` option independently controls native-value/operator conversion. Operator processing, binary framing, and native reconstruction are separate concerns: a frame can carry raw binary sections while a decoded value preserves its operator representation.
 
@@ -147,7 +147,7 @@ Parameterized extended values are represented as objects containing exactly one 
 | $regexp | Source, flags, and lastIndex |
 | $map | Array of key/value pairs |
 | $set | Array of values |
-| $binary | Binary section index and type identifier |
+| $binary | Binary section index |
 | $string | Escaped reserved string |
 | $literal | Escaped object entries |
 
@@ -242,92 +242,9 @@ The decoder restores the original object without interpreting its key as an oper
 
 ## 6. Binary Representation
 
-Binary values are separated from the structured representation and stored as raw binary sections.
+New wire references are single-key objects: `{ "$binary": 0 }`. The argument is a zero-based section index. Legacy two-element wire arguments are accepted for their index only. Binary constructors and file metadata are not encoded. All binary reconstruction returns Uint8Array.
 
-The structured representation contains a reference identifying the binary section and its original type.
-
-    {
-        "$binary": [0, 2]
-    }
-
-The first argument is the zero-based binary section index.
-
-The second argument is the binary type identifier.
-
-### 6.1 Binary Type Identifiers
-
-| Identifier | Wire type | Descriptor key in `operators: false` mode | Element size |
-|---:|---|---|---:|
-| 0 | ArrayBuffer | `$ArrayBuffer` | 1 byte |
-| 1 | Int8Array | `$Int8Array` | 1 byte |
-| 2 | Uint8Array | `$Uint8Array` | 1 byte |
-| 3 | Uint8ClampedArray | `$Uint8ClampedArray` | 1 byte |
-| 4 | Int16Array | `$Int16Array` | 2 bytes |
-| 5 | Uint16Array | `$Uint16Array` | 2 bytes |
-| 6 | Int32Array | `$Int32Array` | 4 bytes |
-| 7 | Uint32Array | `$Uint32Array` | 4 bytes |
-| 8 | Float32Array | `$Float32Array` | 4 bytes |
-| 9 | Float64Array | `$Float64Array` | 8 bytes |
-| 10 | BigInt64Array | `$BigInt64Array` | 8 bytes |
-| 11 | BigUint64Array | `$BigUint64Array` | 8 bytes |
-| 12 | DataView | `$DataView` | 1 byte |
-| 13 | Float16Array | `$Float16Array` | 2 bytes |
-| 14 | Buffer | `$Buffer` | 1 byte |
-
-Type identifiers must not be reassigned.
-
-Additional binary types may be introduced through future format revisions.
-
-Types require corresponding runtime support. Float16Array is included when available in the runtime. Buffer requires `globalThis.Buffer`; binary type detection uses the registered constructor's exact prototype.
-
-### 6.2 Binary Section Layout
-
-Each binary section consists of:
-
-| Field | Encoding |
-|---|---|
-| Byte length | Unsigned variable integer |
-| Padding length | 1 byte |
-| Alignment padding | Zero-filled bytes |
-| Binary content | Raw bytes |
-
-The padding length must be between zero and seven bytes.
-
-The binary byte length excludes alignment padding.
-
-Binary sections are stored in the order referenced by their section identifiers.
-
-### 6.3 Binary Alignment
-
-Binary content is aligned according to its element size.
-
-Alignment allows compatible typed-array views to reference the original payload buffer directly.
-
-When alignment permits, reconstruction may occur without copying the binary content.
-
-If alignment requirements cannot be satisfied, the decoder must copy the relevant bytes into a compatible buffer.
-
-ArrayBuffer reconstruction requires an independent buffer containing the referenced bytes.
-
-### 6.4 Byte Ordering
-
-Binary content preserves the original byte sequence.
-
-The current format does not normalize typed-array byte ordering across architectures.
-
-Implementations running on architectures with different native byte ordering must account for this limitation when interpreting multibyte typed arrays.
-
-### 6.5 Binary Ownership
-
-Decoded binary views may share memory with the original encoded payload.
-
-Consequently:
-
-- Modifying a decoded view may modify the payload.
-- Retaining a decoded view may retain the underlying payload buffer.
-- Independent binary ownership requires copying.
-
-Zero-copy reconstruction is an optimization, not a requirement for format compatibility.
+Each packed section contains a variable integer byte length, one padding-length byte, padding, and raw bytes. New sections use zero padding; existing frames with valid padding remain readable. Bytes retain their original order. Views may retain the backing frame; copy for independent ownership.
 
 ## 7. Reconstruction Index
 
@@ -426,36 +343,9 @@ The encoded result is returned as a Uint8Array.
 
 ### 8.1 Encoding API
 
-    encode(value, options)
+`encode(value, options)` defaults to operators:true. With operators:false, prepared owners contain `$binary: [bytes]` and references `{ $binary: index }`. Every section must be referenced. CRUD scope is identified by method and uses each object in object as an independent owner; other envelopes use root ownership. Re-encoding removes collections and translates local indexes to global section indexes without mutating input. Shared buffers are unsupported. Index generation can be disabled with index:false.
 
-`options.operators` defaults to `true`.
-
-    encode(value, { operators: true })
-
-This converts native JavaScript values into CoSON operators, extracts raw binary sections, optionally generates a reconstruction index, and builds a frame.
-
-    encode(value, { operators: false })
-
-This accepts a prepared operator representation. For CRUD methods (`db.object.create`, `db.object.read`, `db.object.update`, and `db.object.delete`), it reads descriptors from each target object, extracts raw bytes, replaces object-local references with the existing wire-level `$binary` operator, and constructs the frame. It does not run native-value conversion. Non-CRUD messages retain root-owned binary metadata.
-
-When `operators` is false, each descriptor must be a one-key object using a registered binary descriptor key; its value must be a `Uint8Array` containing raw bytes. All sections must be referenced. References must identify an existing section, and section byte lengths must satisfy type alignment. SharedArrayBuffer-backed bytes are rejected.
-
-Each CRUD object's `binary` array is transport metadata and is omitted from structured JSON when it contains sections. An empty `binary` array remains ordinary structured data.
-
-The decoded CRUD reference syntax is the literal string `binary[index]`, where `index` is canonical non-negative decimal notation. It identifies an entry in the current object's `binary` array. Each owner starts indexing at zero. The syntax is reserved in binary-bearing owners and is not executable.
-
-The operation does not mutate the input. It still inspects reference positions, serializes structured JSON, creates frame storage and copies structured and binary bytes into the frame.
-
-Optional configuration:
-
-    encode(value, {
-        operators: true,
-        index: false
-    })
-
-`operators` and `index` are independent options. Disabling index generation produces an unindexed payload. With `operators: false`, the index is generated from the prepared representation after binary references have been converted to wire operators.
-
-Encoding does not modify the original input value.
+encodeSegments retains native Blob/File sections without reading them; encodeAsync materializes them for packed output. Synchronous encode rejects Blob/File.
 
 ## 9. Decoding
 
@@ -469,59 +359,13 @@ Decoding consists of the following operations:
 
 With native reconstruction enabled, if the payload contains no extended type operators, the parsed structured representation is returned directly. When a reconstruction index is available, it is used automatically; otherwise, the decoder discovers extended types through structured traversal. With `operators: false`, binary references are instead discovered by traversal of the parsed representation and the reconstruction index is not used for that conversion.
 
-### 9.1 Decoding API and operator modes
+### 9.1 Decoding API
 
-    decode(payload, options)
+Default operators:false preserves non-binary operators and returns owner-local references and raw Uint8Array collections:
 
-`options.operators` defaults to `false`.
+    { src: { $binary: 0 }, $binary: [bytes] }
 
-| `operators` | Behavior |
-|---|---|
-| `true` | Reconstruct all supported native values. |
-| `false` or omitted | Preserve operators; replace binary wire operators with direct string references and attach typed raw-byte descriptors to each owning CRUD object when sections exist. |
-| `"binary"` | Reconstruct binary values and preserve non-binary operators. Decode only. |
-
-The earlier `reconstruct` option remains supported for backward compatibility. A non-nullish `operators` option takes precedence over `reconstruct`; if it is omitted or nullish, the legacy option is consulted. The reconstruction index remains independent of this choice. Indexed and unindexed frames remain supported; unindexed full reconstruction uses recursive fallback, while unindexed binary-only reconstruction collects binary paths.
-
-### 9.2 Operator-preserving decoded representation
-
-The wire-level binary operator remains `{ "$binary": [sectionIndex, typeIdentifier] }`. With `operators: false`, decoding parses the structured JSON and traverses it to replace each binary wire operator with `binary[index]` within its owning CRUD object. Other operators, such as `$date`, remain in the structured representation. Each owning object receives its own `binary` array of one-key descriptors containing views over corresponding raw section bytes. For example:
-
-    {
-        "execute": "db.object.create",
-        "created": { "$date": 1767225600000 },
-        "object": [{
-            "image": "binary[0]",
-            "pixels": "binary[1]",
-            "binary": [
-                { "$Uint8Array": bytes0 },
-                { "$Uint16Array": bytes1 }
-            ]
-        }]
-    }
-
-Descriptor keys correspond to the binary type identifiers in Section 6.1, including `$Buffer` for type 14. Descriptor values remain byte views; the original type is represented by the key and no native typed-array instance is reconstructed in this mode. Views share and retain the frame's backing memory. Indexes are local to their owner, not global across the envelope.
-
-This is an in-memory decoded representation, not a change to the wire format. The conversion traverses the parsed structure and allocates reference strings and descriptor containers; it does not copy the section bytes. The traversal discovers references in the parsed value and does not use the reconstruction index. Every section must be referenced by exactly one owner, indexes and type identifiers must be valid, and conflicting types for a section are rejected. Canonical strings matching `binary[index]` are reserved in binary-bearing owners; automatic escaping is not implemented.
-
-For CRUD methods, each owner must be an object and its `binary` property is reserved for transport metadata. A section cannot be shared across owners. Non-CRUD messages retain root ownership. With no sections, the parsed value is returned unchanged. Applications resolving references must validate their syntax and index; reference strings must never be evaluated as code.
-
-Example:
-
-    const parsed = decode(payload, { operators: false });
-    const imageBytes = parsed.object[0].binary[0].$Uint8Array;
-
-### 9.3 Re-encoding a prepared representation
-
-`encode(prepared, { operators: false })` reassembles object-local prepared representations into a normal CoSON frame. It validates descriptors, extracts their raw bytes, removes local metadata from structured JSON, converts exact `binary[index]` references into the existing wire operator, preserves non-binary operators, and generates an index when enabled. No native application values are reconstructed or converted. The input is not mutated.
-
-All descriptor sections must be referenced. A reference must use canonical decimal syntax, identify an available section, and be unambiguous; unreferenced entries and invalid references are rejected. Only registered type descriptor keys and raw `Uint8Array` bytes are accepted. Typed-array alignment constraints are checked. A prepared object that is changed must be re-indexed from its current contents; previously generated paths are not reused. With no sections, the decoded operator representation can be encoded with `operators: false` as structured operator data, subject to normal validation.
-
-CRUD scope accepts one target object or an array of target objects. Each retains independent local references. Existing prepared objects can be reassembled repeatedly; mutations must keep every reference and descriptor aligned. Stale or unreferenced sections are rejected rather than silently reassigned.
-
-These operator-processing modes reuse the current frame magic, version, flags, length encoding, structured JSON encoding, binary-section layout, type identifiers, alignment, and reconstruction-index format. They do not introduce a wire-format version or alter the wire-level binary marker.
-
-The previous binary-only behavior is selected with `decode(payload, { operators: "binary" })`; it reconstructs binary values while leaving non-binary operator representations unchanged.
+operators:true reconstructs non-binary native values and raw binary bytes; operators:"binary" reconstructs only binary bytes. The legacy reconstruct option remains accepted. Sections must belong to exactly one owner. Ordinary strings are not references. decodeSegmentsAsync accepts Blob sections and materializes their bytes. Legacy prepared descriptor collections are not supported.
 
 ## 10. Type Fidelity
 
@@ -550,7 +394,7 @@ Supported values include:
 - Supported typed arrays.
 - Buffer where available.
 
-The format preserves logical values and supported native types, not arbitrary runtime object identity or behavior.
+The format preserves supported non-binary native values and exact binary bytes, not original binary constructors or arbitrary runtime identity.
 
 ## 11. Unsupported Values
 
@@ -592,7 +436,6 @@ Validation includes:
 - Invalid JSON.
 - Truncated sections.
 - Invalid binary references.
-- Unsupported binary type identifiers.
 - Invalid binary lengths.
 - Invalid alignment padding.
 - Malformed type operators encountered during reconstruction.
@@ -619,7 +462,7 @@ Decoders must reject unsupported wire format versions.
 
 Existing type identifiers and operator meanings must not be reassigned within a compatible format revision.
 
-Changes affecting decoding compatibility require a new wire format version.
+The experimental normalized marker changes decoding compatibility while retaining existing framing versions. A versioning decision is required before release.
 
 ## 14. Interoperability
 
@@ -643,7 +486,7 @@ Unsupported types must not be silently converted when lossless reconstruction is
 CoSON is designed around the following principles:
 
 - Preserve structure.
-- Preserve types.
+- Preserve non-binary types.
 - Preserve binary content.
 - Reuse native JSON processing.
 - Avoid unnecessary transformations.
