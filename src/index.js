@@ -400,6 +400,35 @@ function collectIndex(value) {
     return [full, binary];
 }
 
+function validateBinaryIndex(value, entries, sections, version) {
+    const expected = collectIndex(value)[1];
+    const referenced = new Set();
+
+    for (const entry of expected) {
+        let target = value;
+
+        for (const part of entry[0])
+            target = target[part];
+
+        referenced.add(binaryIndex(target.$binary, sections, version));
+    }
+
+    if (referenced.size !== sections.length)
+        fail("unreferenced binary section");
+
+    if (expected.length !== entries.length)
+        fail("invalid binary reconstruction index");
+
+    const remaining = new Set(
+        expected.map(entry => JSON.stringify(entry))
+    );
+
+    for (const entry of entries) {
+        if (!remaining.delete(JSON.stringify(entry)))
+            fail("invalid binary reconstruction index");
+    }
+}
+
 function varSize(value) {
     let size = 1;
 
@@ -1359,6 +1388,9 @@ function decodeParts({ version, flags, structured, sections, index }, options) {
         ) {
             fail("invalid index");
         }
+
+        if (sections.length)
+            validateBinaryIndex(value, entries[1], sections, version);
 
         return applyIndex(
             value,
