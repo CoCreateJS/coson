@@ -896,17 +896,26 @@ function frame(input) {
  * Restore native binary values.
  */
 
-function restoreBinary(argument, sections) {
-    // Legacy frames may include a native type ID. Only the byte index
-    // is relevant to the normalized binary contract.
-    const index = Array.isArray(argument) && argument.length === 2
-        ? argument[0]
-        : argument;
+function binaryIndex(argument, sections) {
+    let index = argument;
+
+    // Validate historical type IDs without reconstructing their types.
+    if (Array.isArray(argument)) {
+        const type = argument[1];
+        if (argument.length !== 2 || !Number.isInteger(type) ||
+            type < 0 || type > 14)
+            fail("invalid legacy binary reference");
+        index = argument[0];
+    }
 
     if (!Number.isSafeInteger(index) || index < 0 || index >= sections.length)
         fail("invalid binary reference");
 
-    return sections[index];
+    return index;
+}
+
+function restoreBinary(argument, sections) {
+    return sections[binaryIndex(argument, sections)];
 }
 
 /*
@@ -1175,14 +1184,7 @@ function preserveObjectBinary(value, sections, owner, ownerBySection) {
         if (key !== "$binary")
             return item;
 
-        const argument = item.$binary;
-
-        const index = Array.isArray(argument) && argument.length === 2
-            ? argument[0]
-            : argument;
-
-        if (!Number.isSafeInteger(index) || index < 0 || index >= sections.length)
-            fail("invalid binary reference");
+        const index = binaryIndex(item.$binary, sections);
 
         const claimedBy = ownerBySection.get(index);
 
@@ -1334,6 +1336,11 @@ function decodeParts({ flags, structured, sections, index }, options) {
     const value = JSON.parse(
         decoder.decode(structured)
     );
+
+    // Operator-bearing frames cannot reference absent binary sections.
+    // Keep the ordinary JSON fast path free of traversal.
+    if (!sections.length && (flags & OPERATORS) && collectIndex(value)[1].length)
+        fail("missing binary sections");
 
     // Preserve the encoded representation.
 
