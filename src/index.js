@@ -981,61 +981,16 @@ function frame(input) {
  */
 
 function restoreBinary(argument, sections) {
-    if (
-        !Array.isArray(argument) ||
-        argument.length !== 2
-    ) {
-        fail("invalid binary operator");
-    }
+    // Legacy frames may include a native type ID. Only the byte index
+    // is relevant to the normalized binary contract.
+    const index = Array.isArray(argument) && argument.length === 2
+        ? argument[0]
+        : argument;
 
-    const [index, type] = argument;
-
-    if (
-        !Number.isInteger(index) ||
-        index < 0 ||
-        index >= sections.length ||
-        !Number.isInteger(type) ||
-        !types[type]
-    ) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= sections.length)
         fail("invalid binary reference");
-    }
 
-    const bytes = sections[index];
-    const Type = types[type];
-
-    if (type === 0)
-        return new Uint8Array(bytes).buffer;
-
-    if (type === 12) {
-        return new DataView(
-            bytes.buffer,
-            bytes.byteOffset,
-            bytes.byteLength
-        );
-    }
-
-    if (type === 14) {
-        return BufferType.from(
-            bytes.buffer,
-            bytes.byteOffset,
-            bytes.byteLength
-        );
-    }
-
-    const alignment = Type.BYTES_PER_ELEMENT;
-
-    if (bytes.byteLength % alignment)
-        fail("invalid binary length");
-
-    const view = bytes.byteOffset % alignment
-        ? new Uint8Array(bytes)
-        : bytes;
-
-    return new Type(
-        view.buffer,
-        view.byteOffset,
-        view.byteLength / alignment
-    );
+    return sections[index];
 }
 
 /*
