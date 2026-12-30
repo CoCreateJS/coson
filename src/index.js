@@ -168,6 +168,15 @@ function transform(value, state, depth = 0) {
 
         const prototype = Object.getPrototypeOf(value);
 
+        if (typeof Blob !== "undefined" && value instanceof Blob) {
+            if (!state.allowBlob)
+                fail("Blob requires encodeAsync or encodeSegments");
+
+            const index = state.sections.length;
+            state.sections.push({ bytes: value, alignment: 1 });
+            return mark(state, "$binary", index);
+        }
+
         if (prototype === ArrayBuffer.prototype)
             return binary(value, state, 0);
 
@@ -656,6 +665,13 @@ function prepareObjectBinary(owner, state) {
         fail("unreferenced object binary section");
 
     for (const entry of entries) {
+        if (typeof Blob !== "undefined" && entry instanceof Blob) {
+            if (!state.allowBlob)
+                fail("Blob requires encodeAsync or encodeSegments");
+            state.sections.push({ bytes: entry, alignment: 1 });
+            continue;
+        }
+
         if (!(entry instanceof Uint8Array))
             fail("invalid binary entry");
 
@@ -712,8 +728,9 @@ function prepareBinary(value, state) {
  *     Disable reconstruction index generation.
  */
 
-export function encode(value, options) {
+function preparePacked(value, options, allowBlob = false) {
     const state = {
+        allowBlob,
         flags: 0,
         sections: [],
         seen: new WeakSet()
@@ -756,8 +773,25 @@ export function encode(value, options) {
     if (index)
         state.flags |= INDEX;
 
-    const json = JSON.stringify(transformed);
+    return { state, index, json: JSON.stringify(transformed) };
+}
 
+export function encode(value, options) {
+    return pack(preparePacked(value, options));
+}
+
+export async function encodeAsync(value, options) {
+    const prepared = preparePacked(value, options, true);
+
+    for (const section of prepared.state.sections) {
+        if (typeof Blob !== "undefined" && section.bytes instanceof Blob)
+            section.bytes = new Uint8Array(await section.bytes.arrayBuffer());
+    }
+
+    return pack(prepared);
+}
+
+function pack({ state, index, json }) {
     const structured = BufferType
         ? null
         : encoder.encode(json);
@@ -1472,7 +1506,7 @@ function decodeParts({ flags, structured, sections, index }, options) {
 
 /** Encode CoSON as readable structured JSON plus independently transferable binary sections. */
 export function encodeSegments(value, options) {
-    const state = { flags: 0, sections: [], seen: new WeakSet() };
+    const state = { flags: 0, sections: [], seen: new WeakSet(), allowBlob: true };
     const mode = options?.operators ?? true;
     if (mode !== true && mode !== false) fail("invalid operators mode");
     const transformed = mode ? transform(value, state) : prepareBinary(value, state);
@@ -1491,9 +1525,7 @@ export function encodeSegments(value, options) {
         json,
         flags: state.flags,
         index,
-        binaries: state.sections.map(section => new Uint8Array(
-            section.bytes.buffer, section.bytes.byteOffset, section.bytes.byteLength
-        ))
+        binaries: state.sections.map(section => section.bytes)
     };
 }
 
@@ -1517,4 +1549,18 @@ export function decodeSegments(segments, options) {
     if (!Number.isInteger(flags) || flags < 0 || flags > 3 || Boolean(flags & INDEX) !== Boolean(index))
         fail("invalid CoSON segment flags");
     return decodeParts({ flags, structured: encoder.encode(segments.json), sections, index }, options);
+}
+
+/** Decode segmented input containing Blob sections without interpreting their content. */
+export async function decodeSegmentsAsync(segments, options) {
+    if (!segments || !Array.isArray(segments.binaries))
+        fail("invalid CoSON segments");
+
+    const binaries = await Promise.all(segments.binaries.map(async value =>
+        typeof Blob !== "undefined" && value instanceof Blob
+            ? new Uint8Array(await value.arrayBuffer())
+            : value
+    ));
+
+    return decodeSegments({ ...segments, binaries }, options);
 }
