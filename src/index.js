@@ -445,7 +445,7 @@ function hasObjectScope(value) {
     return Boolean(
         value &&
         typeof value === "object" &&
-        objectMethods.has(value.method)
+        objectMethods.has(value.execute ?? value.method)
     );
 }
 
@@ -1238,7 +1238,7 @@ function preserveBinary(value, sections) {
         const result = preserveObjectBinary(owner, sections, owner, ownerBySection);
 
         if (result.references) {
-            if (own(owner, "binary"))
+            if (own(owner, "$binary"))
                 fail("object binary property conflict");
 
             define(result.value, "$binary", result.entries);
