@@ -837,6 +837,8 @@ function frame(input) {
 
     const length = uint();
     const count = uint();
+    if (version === 5 && !count)
+        fail("missing binary sections");
 
     const index = flags & INDEX
         ? read(uint())
@@ -872,6 +874,7 @@ function frame(input) {
         fail("trailing bytes");
 
     return {
+        version,
         flags,
         structured,
         sections,
@@ -883,7 +886,10 @@ function frame(input) {
  * Restore native binary values.
  */
 
-function binaryIndex(argument, sections) {
+function binaryIndex(argument, sections, version) {
+    if ((version === 5 && Array.isArray(argument)) ||
+        ((version === 3 || version === 4) && !Array.isArray(argument)))
+        fail("invalid binary reference for frame version");
     let index = argument;
 
     // Validate historical type IDs without reconstructing their types.
@@ -901,8 +907,8 @@ function binaryIndex(argument, sections) {
     return index;
 }
 
-function restoreBinary(argument, sections) {
-    return sections[binaryIndex(argument, sections)];
+function restoreBinary(argument, sections, version) {
+    return sections[binaryIndex(argument, sections, version)];
 }
 
 /*
@@ -911,7 +917,7 @@ function restoreBinary(argument, sections) {
  * Used for unindexed frames and nested operator arguments.
  */
 
-function reconstruct(value, sections, depth = 0) {
+function reconstruct(value, sections, depth = 0, version) {
     if (depth > MAX_DEPTH)
         fail("maximum depth exceeded");
 
@@ -931,7 +937,7 @@ function reconstruct(value, sections, depth = 0) {
         return value;
 
     const next = item =>
-        reconstruct(item, sections, depth + 1);
+        reconstruct(item, sections, depth + 1, version);
 
     if (Array.isArray(value)) {
         for (let i = 0; i < value.length; i++)
@@ -1005,7 +1011,7 @@ function reconstruct(value, sections, depth = 0) {
             }
 
             case "$binary":
-                return restoreBinary(argument, sections);
+                return restoreBinary(argument, sections, version);
 
             case "$map": {
                 if (!Array.isArray(argument))
@@ -1078,7 +1084,7 @@ function reconstruct(value, sections, depth = 0) {
  * Accesses known paths without traversing unrelated properties.
  */
 
-function applyIndex(value, entries, sections, binaryOnly) {
+function applyIndex(value, entries, sections, binaryOnly, version) {
     if (!Array.isArray(entries))
         fail("invalid reconstruction index");
 
@@ -1124,8 +1130,8 @@ function applyIndex(value, entries, sections, binaryOnly) {
             fail("invalid indexed operator");
 
         const restored = binaryOnly
-            ? restoreBinary(target.$binary, sections)
-            : reconstruct(target, sections);
+            ? restoreBinary(target.$binary, sections, version)
+            : reconstruct(target, sections, 0, version);
 
         if (path.length)
             define(parent, path[path.length - 1], restored);
@@ -1155,7 +1161,7 @@ function applyIndex(value, entries, sections, binaryOnly) {
  * No native application values are reconstructed.
  */
 
-function preserveObjectBinary(value, sections, owner, ownerBySection) {
+function preserveObjectBinary(value, sections, owner, ownerBySection, version) {
     const entries = [];
     const localByGlobal = new Map();
     const visited = new Set();
@@ -1171,7 +1177,7 @@ function preserveObjectBinary(value, sections, owner, ownerBySection) {
         if (key !== "$binary")
             return item;
 
-        const index = binaryIndex(item.$binary, sections);
+        const index = binaryIndex(item.$binary, sections, version);
 
         const claimedBy = ownerBySection.get(index);
 
@@ -1197,7 +1203,7 @@ function preserveObjectBinary(value, sections, owner, ownerBySection) {
     return { value: transformed, entries, visited, references };
 }
 
-function preserveBinary(value, sections) {
+function preserveBinary(value, sections, version) {
     if (!sections.length)
         return value;
 
@@ -1224,7 +1230,7 @@ function preserveBinary(value, sections) {
         if (!owner || typeof owner !== "object" || Array.isArray(owner))
             continue;
 
-        const result = preserveObjectBinary(owner, sections, owner, ownerBySection);
+        const result = preserveObjectBinary(owner, sections, owner, ownerBySection, version);
 
         if (result.references) {
             if (own(owner, "$binary"))
@@ -1306,7 +1312,7 @@ export function decode(bytes, options) {
     return decodeParts(frame(bytes), options);
 }
 
-function decodeParts({ flags, structured, sections, index }, options) {
+function decodeParts({ version, flags, structured, sections, index }, options) {
     const mode =
         options?.operators ??
         options?.reconstruct ??
@@ -1332,7 +1338,7 @@ function decodeParts({ flags, structured, sections, index }, options) {
     // Preserve the encoded representation.
 
     if (mode === false)
-        return preserveBinary(value, sections);
+        return preserveBinary(value, sections, version);
 
     // Native JSON fast path.
 
@@ -1358,7 +1364,8 @@ function decodeParts({ flags, structured, sections, index }, options) {
             value,
             entries[mode === "binary" ? 1 : 0],
             sections,
-            mode === "binary"
+            mode === "binary",
+            version
         );
     }
 
@@ -1370,14 +1377,15 @@ function decodeParts({ flags, structured, sections, index }, options) {
                 value,
                 collectIndex(value)[1],
                 sections,
-                true
+                true,
+                version
             )
             : value;
     }
 
     // Full recursive reconstruction fallback.
 
-    return reconstruct(value, sections);
+    return reconstruct(value, sections, 0, version);
 }
 
 /** Encode CoSON as readable structured JSON plus independently transferable binary sections. */
@@ -1423,6 +1431,8 @@ export function decodeSegments(segments, options) {
         return bytes;
     });
     const version = segments.version;
+    if (version === 5 && !sections.length)
+        fail("missing binary sections");
     if (version !== undefined && version !== 3 && version !== 4 && version !== 5)
         fail("unsupported segment version");
     const flags = segments.flags;
@@ -1430,7 +1440,7 @@ export function decodeSegments(segments, options) {
         fail("invalid CoSON segment flags");
     if (!Number.isInteger(flags) || flags < 0 || flags > 3 || Boolean(flags & INDEX) !== Boolean(index))
         fail("invalid CoSON segment flags");
-    return decodeParts({ flags, structured: encoder.encode(segments.json), sections, index }, options);
+    return decodeParts({ version, flags, structured: encoder.encode(segments.json), sections, index }, options);
 }
 
 /** Decode segmented input containing Blob sections without interpreting their content. */
