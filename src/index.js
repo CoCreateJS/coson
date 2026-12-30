@@ -316,7 +316,7 @@ function operator(value) {
  * including those nested inside other operators.
  */
 
-function collectIndex(value) {
+function collectIndex(value, onBinaryReference) {
     const full = [];
     const binary = [];
     const path = [];
@@ -329,6 +329,7 @@ function collectIndex(value) {
 
         if (key === "$binary") {
             binary.push([path.slice(), key]);
+            onBinaryReference?.(value.$binary);
             return;
         }
 
@@ -401,17 +402,11 @@ function collectIndex(value) {
 }
 
 function validateBinaryIndex(value, entries, sections, version) {
-    const expected = collectIndex(value)[1];
     const referenced = new Set();
-
-    for (const entry of expected) {
-        let target = value;
-
-        for (const part of entry[0])
-            target = target[part];
-
-        referenced.add(binaryIndex(target.$binary, sections, version));
-    }
+    const expected = collectIndex(
+        value,
+        argument => referenced.add(binaryIndex(argument, sections, version))
+    )[1];
 
     if (referenced.size !== sections.length)
         fail("unreferenced binary section");
