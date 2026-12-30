@@ -1442,7 +1442,11 @@ export function encodeSegments(value, options) {
 }
 
 function toCoSONBytes(value) {
-    if (value instanceof Uint8Array) return value;
+    if (value instanceof Uint8Array) {
+        return Object.getPrototypeOf(value) === Uint8Array.prototype
+            ? value
+            : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    }
     if (value instanceof ArrayBuffer) return new Uint8Array(value);
     if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     fail("CoSON segment must be binary");

@@ -273,6 +273,74 @@ test("segmented CoSON keeps structured JSON readable and binary sections native"
     assert.equal(preserved.object.$binary[0].byteLength, 4);
 });
 
+test("segmented reconstruction normalizes Uint8Array subclasses without copying", () => {
+    class ByteView extends Uint8Array {}
+
+    const sections = [
+        new Uint8Array([2, 4, 6]),
+        Buffer.from([8, 10, 12]),
+        Buffer.from([99, 14, 16, 18, 99]).subarray(1, 4),
+        new ByteView(new Uint8Array([99, 20, 22, 24, 99]).buffer, 1, 3),
+        Buffer.alloc(0)
+    ];
+    const expected = [
+        [2, 4, 6], [8, 10, 12], [14, 16, 18], [20, 22, 24], []
+    ];
+
+    for (const [index, section] of sections.entries()) {
+        const encoded = encodeSegments({ value: new Uint8Array(expected[index]) });
+        encoded.binaries[0] = section;
+        const decoded = decodeSegments(encoded, { operators: true }).value;
+
+        assert.equal(decoded.constructor, Uint8Array);
+        assert.deepEqual([...decoded], expected[index]);
+        assert.equal(decoded.buffer, section.buffer);
+        assert.equal(decoded.byteOffset, section.byteOffset);
+        assert.equal(decoded.byteLength, section.byteLength);
+        if (Object.getPrototypeOf(section) === Uint8Array.prototype)
+            assert.equal(decoded, section);
+        else
+            assert.notEqual(decoded, section);
+    }
+});
+
+test("packed and operator-preserving binary reconstruction uses plain Uint8Array", () => {
+    const bytes = Buffer.from([31, 32, 33]);
+    const packed = decode(encode({ value: bytes }), { operators: true });
+    assert.equal(packed.value.constructor, Uint8Array);
+    assert.deepEqual([...packed.value], [31, 32, 33]);
+
+    const segments = encodeSegments({
+        execute: "db.object.create",
+        object: [{ uuid: "binary-owner", value: bytes }]
+    });
+    segments.binaries[0] = bytes;
+    const preserved = decodeSegments(segments, { operators: false });
+    assert.equal(preserved.object[0].$binary.length, 1);
+    assert.equal(preserved.object[0].$binary[0].constructor, Uint8Array);
+    assert.deepEqual([...preserved.object[0].$binary[0]], [31, 32, 33]);
+    assert.equal(preserved.object[0].$binary[0].buffer, bytes.buffer);
+
+    const prepared = {
+        execute: "db.object.create",
+        object: [{ value: { $binary: 0 }, $binary: [bytes] }]
+    };
+    const forwardedSegments = encodeSegments(prepared, { operators: false });
+    const forwarded = decodeSegments(forwardedSegments, { operators: false });
+    const forwardedBytes = forwarded.object[0].$binary[0];
+    assert.equal(forwardedBytes.constructor, Uint8Array);
+    assert.deepEqual([...forwardedBytes], [31, 32, 33]);
+    assert.equal(forwardedBytes.buffer, bytes.buffer);
+    assert.equal(forwardedBytes.byteOffset, bytes.byteOffset);
+});
+
+test("segmented encoding still rejects SharedArrayBuffer-backed binary input", () => {
+    if (typeof SharedArrayBuffer === "undefined") return;
+    const bytes = new Uint8Array(new SharedArrayBuffer(3));
+    assert.throws(() => encode({ value: bytes }), /shared buffers are unsupported/);
+    assert.throws(() => encodeSegments({ value: bytes }), /shared buffers are unsupported/);
+});
+
 test("serializes shared references independently across encoding APIs", () => {
     const values = [
         { nested: { value: undefined } },
