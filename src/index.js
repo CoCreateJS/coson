@@ -109,10 +109,10 @@ function binary(value, state, type) {
 
     state.sections.push({
         bytes,
-        alignment: types[type].BYTES_PER_ELEMENT || 1
+        alignment: 1
     });
 
-    return mark(state, "$binary", [index, type]);
+    return mark(state, "$binary", index);
 }
 
 function transform(value, state, depth = 0) {
@@ -509,7 +509,7 @@ function descriptorType(entry) {
 
     return type < 0
         ? null
-        : { type, bytes: entry[key], alignment: types[type].BYTES_PER_ELEMENT || 1 };
+        : { type, bytes: entry[key], alignment: 1 };
 }
 
 function binaryDescriptors(owner) {
@@ -554,7 +554,7 @@ function nativeBinaryDescriptor(value) {
     return {
         type,
         bytes,
-        alignment: types[type].BYTES_PER_ELEMENT || 1
+        alignment: 1
     };
 }
 
