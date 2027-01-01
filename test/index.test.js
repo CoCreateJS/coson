@@ -215,6 +215,192 @@ test("forwards independent prepared owners in either envelope form", () => {
     }
 });
 
+test("preserves independent binary owners on CRUD update responses", () => {
+    const source = Uint8Array.from([90, 1, 2, 3, 91]);
+    const view = source.subarray(1, 4);
+    const empty = new Uint8Array(0);
+    const response = {
+        success: true,
+        execute: "db.object.update",
+        storage: "dev",
+        database: "app",
+        array: "files",
+        object: [{
+            uuid: "leaf-a",
+            src: { $binary: 0 },
+            preview: { $binary: 0 },
+            empty: { $binary: 1 },
+            $binary: [view, empty]
+        }],
+        $update: [{ uuid: "leaf-a", src: { $binary: 0 }, $binary: [view] }]
+    };
+
+    const segments = encodeSegments(response, { operators: false });
+    assert.equal(segments.binaries.length, 3);
+    assert.equal(segments.binaries[0].buffer, source.buffer);
+    assert.equal(segments.binaries[2].buffer, source.buffer);
+    assert.equal(segments.binaries[0].byteOffset, view.byteOffset);
+    assert.equal(segments.binaries[2].byteOffset, view.byteOffset);
+    assert.equal(segments.binaries[1].byteLength, 0);
+
+    for (const [pack, unpack] of [[encode, decode], [encodeSegments, decodeSegments]]) {
+        const wire = pack(response, { operators: false });
+        const preserved = unpack(wire, { operators: false });
+
+        assert.deepEqual(preserved.object[0].src, { $binary: 0 });
+        assert.deepEqual(preserved.object[0].preview, { $binary: 0 });
+        assert.deepEqual(preserved.object[0].empty, { $binary: 1 });
+        assert.deepEqual(preserved.$update[0].src, { $binary: 0 });
+        assert.deepEqual([...preserved.object[0].$binary[0]], [1, 2, 3]);
+        assert.equal(preserved.object[0].$binary[1].byteLength, 0);
+        assert.deepEqual([...preserved.$update[0].$binary[0]], [1, 2, 3]);
+
+        for (const operators of [true, "binary"]) {
+            const reconstructed = unpack(wire, { operators });
+            assert.deepEqual([...reconstructed.object[0].src], [1, 2, 3]);
+            assert.deepEqual([...reconstructed.object[0].preview], [1, 2, 3]);
+            assert.equal(reconstructed.object[0].empty.byteLength, 0);
+            assert.deepEqual([...reconstructed.$update[0].src], [1, 2, 3]);
+            assert.equal(Object.hasOwn(reconstructed.object[0], "$binary"), false);
+            assert.equal(Object.hasOwn(reconstructed.$update[0], "$binary"), false);
+        }
+    }
+
+    if (typeof Buffer !== "undefined") {
+        const buffer = Buffer.from([8, 7, 6, 5]);
+        const bufferView = buffer.subarray(1, 3);
+        const forwarded = encodeSegments({
+            execute: "db.object.update",
+            object: { uuid: "leaf-a", src: { $binary: 0 }, $binary: [bufferView] }
+        }, { operators: false });
+        assert.equal(forwarded.binaries[0].buffer, buffer.buffer);
+        assert.equal(forwarded.binaries[0].byteOffset, bufferView.byteOffset);
+        assert.equal(forwarded.binaries[0].byteLength, 2);
+    }
+});
+
+test("supports global and per-object binary owners in update requests", () => {
+    const requests = [
+        {
+            execute: "db.object.update",
+            storage: "dev",
+            database: "app",
+            array: "files",
+            filter: { query: { category: "document" }, limit: 0 },
+            $update: { $set: { src: new Uint8Array([1, 2]) } }
+        },
+        {
+            execute: "db.object.update",
+            storage: "dev",
+            database: "app",
+            array: "files",
+            upsert: true,
+            object: [
+                { uuid: "leaf-a", $update: { $set: { src: new Uint8Array([3]) } } },
+                { uuid: "leaf-b", $update: { $set: { src: new Uint8Array([4]) } } }
+            ],
+            $update: { $set: { preview: new Uint8Array([5, 6]) } }
+        }
+    ];
+
+    for (const request of requests) {
+        for (const [pack, unpack] of [[encode, decode], [encodeSegments, decodeSegments]]) {
+            const wire = pack(request);
+            const received = unpack(wire, { operators: true });
+            same(received, request);
+
+            const preserved = unpack(wire, { operators: false });
+            if (request.object) {
+                assert.deepEqual(preserved.object.map(owner => owner.$binary?.length ?? 0), [1, 1]);
+                assert.equal(preserved.$update.$binary.length, 1);
+            } else {
+                assert.equal(preserved.$update.$binary.length, 1);
+            }
+        }
+    }
+
+    const preparedGlobal = {
+        execute: "db.object.update",
+        storage: "dev",
+        database: "app",
+        array: "files",
+        filter: { query: { category: "document" }, limit: 0 },
+        $update: { $set: { src: { $binary: 0 } }, $binary: [new Uint8Array([7, 8])] }
+    };
+
+    for (const [pack, unpack] of [[encode, decode], [encodeSegments, decodeSegments]]) {
+        const preserved = unpack(pack(preparedGlobal, { operators: false }), { operators: false });
+        assert.deepEqual(preserved.$update.$set.src, { $binary: 0 });
+        assert.deepEqual([...preserved.$update.$binary[0]], [7, 8]);
+    }
+});
+
+test("rejects update binary references outside or borrowed across owners", () => {
+    const bytes = new Uint8Array([1, 2]);
+    const prepared = {
+        execute: "db.object.update",
+        object: { uuid: "leaf-a", src: { $binary: 0 }, $binary: [bytes] },
+        $update: { $set: { preview: { $binary: 0 } } }
+    };
+
+    assert.throws(
+        () => encode(prepared, { operators: false }),
+        /binary reference outside CRUD object scope/
+    );
+
+    assert.throws(
+        () => encode({
+            ...prepared,
+            $update: { $set: { preview: "plain" } },
+            filter: { query: { attachment: { $binary: 0 } } }
+        }, { operators: false }),
+        /binary reference outside CRUD object scope/
+    );
+
+    assert.throws(
+        () => encode({
+            execute: "db.object.update",
+            object: { uuid: "leaf-a", src: { $binary: 0 }, $binary: [bytes, new Uint8Array([3])] }
+        }, { operators: false }),
+        /unreferenced object binary section/
+    );
+
+    assert.throws(
+        () => encode({
+            execute: "db.object.update",
+            object: { uuid: "leaf-a", src: { $binary: 1 }, $binary: [bytes] }
+        }, { operators: false }),
+        /invalid object binary reference/
+    );
+
+    assert.throws(
+        () => encode({
+            execute: "db.object.create",
+            object: { uuid: "leaf-a" },
+            $update: { $set: { src: { $binary: 0 } }, $binary: [bytes] }
+        }, { operators: false }),
+        /binary reference outside CRUD object scope/
+    );
+});
+
+test("rejects a transport section shared between update owners", () => {
+    const segments = encodeSegments({
+        execute: "db.object.update",
+        object: { uuid: "leaf-a", src: new Uint8Array([1]) },
+        $update: { uuid: "leaf-a", preview: new Uint8Array([2]) }
+    });
+    const first = segments.json.indexOf('"$binary":0');
+    const second = segments.json.indexOf('"$binary":1');
+    assert.notEqual(first, -1);
+    assert.notEqual(second, -1);
+    const json = segments.json.slice(0, second) + '"$binary":0' + segments.json.slice(second + '"$binary":1'.length);
+
+    assert.throws(
+        () => decodeSegments({ ...segments, json }, { operators: false }),
+        /binary section is shared between objects/
+    );
+});
+
 test("reassembles mutated object-local binary arrays without stale references", () => {
     const prepared = decode(encode({
         execute: "db.object.create",

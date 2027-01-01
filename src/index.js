@@ -470,6 +470,64 @@ function hasObjectScope(value) {
     );
 }
 
+function binaryOwnerGroups(value, includeUnpreparedUpdates = false) {
+    if (!hasObjectScope(value))
+        return [{ key: null, value, array: false, owners: [{ owner: value }] }];
+
+    const operation = value.execute ?? value.method;
+    const groups = [{ key: "object", value: value.object }];
+
+    if (operation === "db.object.update")
+        groups.push({ key: "$update", value: value.$update });
+
+    return groups.map(group => {
+        const array = Array.isArray(group.value);
+        const values = array ? group.value : [group.value];
+        const owners = [];
+
+        for (let index = 0; index < values.length; index++) {
+            const owner = values[index];
+
+            if (group.key === "$update" && !includeUnpreparedUpdates &&
+                (!owner || typeof owner !== "object" || !own(owner, "$binary")))
+                continue;
+
+            owners.push({ owner, index: array ? index : null });
+        }
+
+        return { ...group, array, owners };
+    });
+}
+
+function replaceBinaryOwners(value, groups, results) {
+    if (groups[0]?.key === null)
+        return results.get(groups[0].owners[0]) ?? value;
+
+    let output;
+
+    for (const group of groups) {
+        const changed = group.owners.some(entry =>
+            results.has(entry) && !Object.is(results.get(entry), entry.owner)
+        );
+
+        if (!changed)
+            continue;
+
+        const byIndex = new Map(group.owners.map(entry => [entry.index, entry]));
+        const owners = group.array
+            ? group.value.map((owner, index) => {
+                const entry = byIndex.get(index);
+                return results.get(entry) ?? owner;
+            })
+            : results.get(group.owners[0]) ?? group.value;
+
+        output ??= { ...value };
+        output[group.key] = owners;
+    }
+
+    return output || value;
+}
+
 function mapBinaryValues(value, replace, depth = 0) {
     if (depth > MAX_DEPTH)
         fail("maximum depth exceeded");
@@ -592,12 +650,9 @@ function prepareBinary(value, state) {
     if (!value || typeof value !== "object" || Array.isArray(value))
         return value;
 
-    if (!hasObjectScope(value))
-        return prepareObjectBinary(value, state);
-
-    const target = value.object;
-    const owners = Array.isArray(target) ? target : [target];
-    const ownerSet = new Set(owners);
+    const groups = binaryOwnerGroups(value);
+    const owners = groups.flatMap(group => group.owners);
+    const ownerSet = new Set(owners.map(entry => entry.owner));
 
     mapBinaryValues(value, item => {
         if (ownerSet.has(item) && item && typeof item === "object")
@@ -607,12 +662,12 @@ function prepareBinary(value, state) {
         return item;
     });
 
-    const output = owners.map(owner => prepareObjectBinary(owner, state));
+    const results = new Map(owners.map(entry => [
+        entry,
+        prepareObjectBinary(entry.owner, state)
+    ]));
 
-    if (output.every((owner, i) => Object.is(owner, owners[i])))
-        return value;
-
-    return { ...value, object: Array.isArray(target) ? output : output[0] };
+    return replaceBinaryOwners(value, groups, results);
 }
 
 /*
@@ -1241,27 +1296,27 @@ function preserveBinary(value, sections, version) {
     }
 
     const ownerBySection = new Map();
-    const crud = hasObjectScope(value);
-    const target = crud ? value.object : value;
-    const owners = crud
-        ? (Array.isArray(target) ? target : [target])
-        : [value];
+    const groups = binaryOwnerGroups(value, true);
+    const owners = groups.flatMap(group => group.owners);
     const ownerResults = new Map();
+    const ownerSet = new Set(owners.map(entry => entry.owner));
     const visited = new Set();
     let references = 0;
 
-    for (const owner of owners) {
+    for (const entry of owners) {
+        const owner = entry.owner;
+
         if (!owner || typeof owner !== "object" || Array.isArray(owner))
             continue;
 
-        const result = preserveObjectBinary(owner, sections, owner, ownerBySection, version);
+        const result = preserveObjectBinary(owner, sections, entry, ownerBySection, version);
 
         if (result.references) {
             if (own(owner, "$binary"))
                 fail("object binary property conflict");
 
             define(result.value, "$binary", result.entries);
-            ownerResults.set(owner, result.value);
+            ownerResults.set(entry, result.value);
             references += result.references;
 
             for (const index of result.visited)
@@ -1274,44 +1329,20 @@ function preserveBinary(value, sections, version) {
 
     let transformed = value;
 
-    if (crud) {
-        if (Array.isArray(target)) {
-            const output = target.slice();
-            let changed = false;
-
-            for (let i = 0; i < target.length; i++) {
-                const result = ownerResults.get(target[i]);
-
-                if (result) {
-                    output[i] = result;
-                    changed = true;
-                }
-            }
-
-            if (changed)
-                transformed = { ...value, object: output };
-        } else {
-            const result = ownerResults.get(target);
-
-            if (result)
-                transformed = { ...value, object: result };
-        }
-
+    if (hasObjectScope(value)) {
         // Validate the original envelope outside its object owners.
         mapBinaryValues(value, item => {
-            if (ownerResults.has(item))
+            if (ownerSet.has(item))
                 return null;
             if (operator(item) === "$binary")
                 fail("binary value outside CRUD object scope");
             return item;
         });
 
-        return transformed;
+        return replaceBinaryOwners(value, groups, ownerResults);
     }
 
-    const result = ownerResults.get(value);
-
-    return result || transformed;
+    return replaceBinaryOwners(value, groups, ownerResults);
 }
 
 /*
